@@ -25,6 +25,7 @@ import {
   checkoutRequestSchema,
   containsForbiddenRawCardFields,
 } from "@/lib/validation/checkout";
+import { mapCardStatusDetailError } from "@/lib/mercadopago/card-errors";
 
 describe("Mercado Pago Webhook x-signature validation", () => {
   const secret = "whsec_test_store27eletros_secret_key";
@@ -265,5 +266,105 @@ describe("Security safeguards & status mapping", () => {
     assert.equal(mapMercadoPagoOrderStatus("canceled", "expired"), "canceled");
     assert.equal(mapMercadoPagoOrderStatus("refunded"), "refunded");
     assert.equal(mapMercadoPagoOrderStatus("charged_back"), "charged_back");
+  });
+});
+
+describe("Min-friction credit card checkout & status_detail error mapping", () => {
+  it("accepts credit_card with only email and card token (no address, CEP, buyer name or CPF validation)", () => {
+    const headphones = FALLBACK_CATALOG_PRODUCTS[0];
+    const parsed = checkoutRequestSchema.parse({
+      items: [{ productId: headphones.id, quantity: 1 }],
+      paymentMethod: "credit_card",
+      payer: {
+        email: "comprador@exemplo.com",
+        customerId: "2000000001-cust",
+      },
+      card: {
+        token: "tok_abcdef0123456789abcdef0123456789",
+        paymentMethodId: "master",
+        installments: 6,
+        saveCard: true,
+        cardholderName: "APRO",
+        identificationType: "CPF",
+        identificationNumber: "11111111111", // intentionally unvalidated
+      },
+    });
+
+    const totals = calculateAuthoritativeOrderTotals(
+      parsed.items,
+      FALLBACK_CATALOG_PRODUCTS
+    );
+    const mpPayload = buildMercadoPagoOrderPayload({
+      externalReference: "ext-card-min",
+      orderNumber: "S27-20270101-MIN01",
+      totals,
+      request: parsed,
+    });
+
+    assert.equal(mpPayload.processing_mode, "automatic");
+    assert.deepEqual(mpPayload.payer, {
+      email: "comprador@exemplo.com",
+      customer_id: "2000000001-cust",
+    });
+    assert.equal(mpPayload.config, undefined);
+    assert.deepEqual(mpPayload.transactions.payments[0].payment_method, {
+      id: "master",
+      type: "credit_card",
+      token: "tok_abcdef0123456789abcdef0123456789",
+      installments: 6,
+      three_d_secure_mode: "not_supported",
+    });
+  });
+
+  it("maps every required status_detail to exact message, focus field, and Pix offer", () => {
+    assert.deepEqual(mapCardStatusDetailError("cc_rejected_bad_filled_security_code"), {
+      code: "cc_rejected_bad_filled_security_code",
+      message: "CVV não confere",
+      field: "securityCode",
+      retryWithSameToken: false,
+      offerPix: false,
+    });
+    assert.deepEqual(mapCardStatusDetailError("cc_rejected_bad_filled_date"), {
+      code: "cc_rejected_bad_filled_date",
+      message: "Validade não confere",
+      field: "expirationDate",
+      retryWithSameToken: false,
+      offerPix: false,
+    });
+    assert.deepEqual(mapCardStatusDetailError("cc_rejected_bad_filled_cardholder_name"), {
+      code: "cc_rejected_bad_filled_cardholder_name",
+      message: "Nome do titular diferente do cadastro no banco",
+      field: "cardholderName",
+      retryWithSameToken: false,
+      offerPix: false,
+    });
+    assert.deepEqual(mapCardStatusDetailError("cc_rejected_bad_filled_other"), {
+      code: "cc_rejected_bad_filled_other",
+      message: "Confira número, validade e CVV",
+      field: "cardNumber",
+      retryWithSameToken: false,
+      offerPix: false,
+    });
+    assert.deepEqual(mapCardStatusDetailError("cc_rejected_call_for_authorize"), {
+      code: "cc_rejected_call_for_authorize",
+      message: "Titular precisa liberar no app do banco",
+      field: null,
+      retryWithSameToken: false,
+      offerPix: false,
+    });
+    assert.deepEqual(mapCardStatusDetailError("cc_rejected_insufficient_amount"), {
+      code: "cc_rejected_insufficient_amount",
+      message: "Limite insuficiente",
+      field: null,
+      retryWithSameToken: false,
+      offerPix: true,
+    });
+    assert.deepEqual(mapCardStatusDetailError("cc_rejected_high_risk"), {
+      code: "cc_rejected_high_risk",
+      message: "Recusado pelo antifraude",
+      field: null,
+      retryWithSameToken: false,
+      offerPix: true,
+    });
   });
 });
