@@ -114,6 +114,16 @@ export function validateMercadoPagoWebhookSignature(
   }
 
   const matches = crypto.timingSafeEqual(expectedBuf, receivedBuf);
+  // The panel simulator can sign the original case. Verify the full HMAC
+  // over that exact ID too, retaining the request ID and timestamp.
+  const original = input.dataId?.trim();
+  if (!matches && original && /^[a-zA-Z0-9_-]+$/.test(original) && original !== original.toLowerCase()) {
+    const exactManifest = manifest.replace(/^id:[^;]+;/, "id:" + original + ";");
+    const exactDigest = crypto.createHmac("sha256", secret).update(exactManifest).digest();
+    if (crypto.timingSafeEqual(exactDigest, receivedBuf)) {
+      return { valid: true, ts, manifest: exactManifest };
+    }
+  }
   return matches
     ? { valid: true, ts, manifest }
     : { valid: false, reason: "Assinatura HMAC não confere.", ts, manifest };

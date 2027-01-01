@@ -81,6 +81,9 @@ export async function POST(request: NextRequest) {
   const bodyDataId = parsedBody?.data?.id ? String(parsedBody.data.id) : null;
   const dataIdForSignature = queryDataId ?? bodyDataId;
   const mpOrderId = bodyDataId ?? queryDataId;
+  if (queryDataId && bodyDataId && queryDataId.toLowerCase() !== bodyDataId.toLowerCase()) {
+    return NextResponse.json({ error: "Identificador divergente." }, { status: 400 });
+  }
 
   const topic =
     searchParams.get("type") ||
@@ -223,13 +226,13 @@ export async function POST(request: NextRequest) {
       topic.toLowerCase() === "orders" ||
       (action ? action.toLowerCase().startsWith("order.") : false);
 
-    if (!isOrderEvent || !mpOrderId) {
+    if (!isOrderEvent || !mpOrderId || !/^[A-Za-z0-9_-]{8,64}$/.test(mpOrderId)) {
       await supabase
         .from("webhook_events_store27")
         .update({
           processing_status: "ignored",
-          error_message: !mpOrderId
-            ? "Notificação sem data.id da order."
+          error_message: isOrderEvent
+            ? "Notificação assinada sem identificador de order consultável."
             : `Tópico não tratado: ${topic}`,
           processed_at: new Date().toISOString(),
         })
