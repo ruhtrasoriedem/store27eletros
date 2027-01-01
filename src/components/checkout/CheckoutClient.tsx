@@ -15,7 +15,7 @@ import {
   ShoppingBag,
 } from "lucide-react";
 import { useCart } from "@/components/cart/CartContext";
-import { CardPaymentForm } from "@/components/checkout/CardPaymentForm";
+import { CardCheckoutPanel } from "@/components/checkout/CardCheckoutPanel";
 import { StoreFooter } from "@/components/layout/StoreFooter";
 import { StoreHeader } from "@/components/layout/StoreHeader";
 import {
@@ -392,7 +392,7 @@ export function CheckoutClient({
                 {/* Credit Card: zero extra buyer/address steps */}
                 {paymentMethod === "credit_card" && (
                   <div className="mt-5">
-                    <CardPaymentForm
+                    <CardCheckoutPanel
                       publicKey={publicKey}
                       amountCents={totalCents}
                       items={cartItemPayload}
