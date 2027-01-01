@@ -18,6 +18,7 @@ import {
   initMercadoPago,
 } from "@mercadopago/sdk-react";
 import { AlertCircle, Loader2, Lock, QrCode } from "lucide-react";
+import { getMercadoPagoDeviceSessionId } from "@/components/checkout/MercadoPagoSecurityScript";
 import {
   centsToDecimalString,
   digitsOnly,
@@ -27,9 +28,11 @@ import type {
   CardErrorField,
   StructuredCheckoutError,
 } from "@/lib/mercadopago/card-errors";
-import type { CheckoutResponsePayload } from "@/types/store";
+import type {
+  CheckoutPayerInput,
+  CheckoutResponsePayload,
+} from "@/types/store";
 
-const DEVICE_ID_STORAGE_KEY = "store27_meli_device_id";
 const LAST_EMAIL_STORAGE_KEY = "store27_last_email";
 
 const FIELD_STYLE = {
@@ -74,6 +77,8 @@ export interface CardPaymentFormProps {
   items: Array<{ productId: string; quantity: number }>;
   email: string;
   onEmailChange: (email: string) => void;
+  payer?: CheckoutPayerInput;
+  validateBeforeSubmit?: () => string | null;
   stateUf?: string;
   maxInstallments?: number;
   selectedSavedCard?: SavedCardSelection | null;
@@ -87,6 +92,7 @@ export interface CardPaymentFormProps {
   allowSavedCards?: boolean;
   showPayAndRepeat?: boolean;
   hideEmailField?: boolean;
+  autoFocusCardNumber?: boolean;
 }
 
 interface PendingTokenCache {
@@ -106,20 +112,7 @@ function ensureMercadoPagoInitialized(publicKey: string): void {
 }
 
 export function getStableDeviceSessionId(): string {
-  if (typeof window === "undefined") return "";
-  const mpWin = window as MercadoPagoFieldWindow;
-  if (mpWin.MP_DEVICE_SESSION_ID) {
-    return mpWin.MP_DEVICE_SESSION_ID;
-  }
-  try {
-    const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
-    if (existing) return existing;
-    const created = crypto.randomUUID();
-    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, created);
-    return created;
-  } catch {
-    return crypto.randomUUID();
-  }
+  return getMercadoPagoDeviceSessionId() ?? "";
 }
 
 export function resolveMaxInstallments(propOverride?: number): number {
@@ -129,8 +122,8 @@ export function resolveMaxInstallments(propOverride?: number): number {
       ? propOverride
       : Number.isFinite(envRaw) && envRaw > 0
         ? envRaw
-        : 6;
-  // Never limit installments below 6
+        : 12;
+  // Never limit installments below 6; allow up to 12x per account availability
   return Math.max(6, Math.min(12, Math.floor(candidate)));
 }
 
@@ -197,6 +190,8 @@ export function CardPaymentForm({
   items,
   email,
   onEmailChange,
+  payer,
+  validateBeforeSubmit,
   stateUf,
   maxInstallments: maxInstallmentsProp,
   selectedSavedCard = null,
@@ -207,6 +202,7 @@ export function CardPaymentForm({
   allowSavedCards = false,
   showPayAndRepeat: repeatRequested = false,
   hideEmailField = false,
+  autoFocusCardNumber = false,
 }: CardPaymentFormProps) {
   const showPayAndRepeat = allowSavedCards && repeatRequested;
   const maxInstallments = resolveMaxInstallments(maxInstallmentsProp);
@@ -233,12 +229,29 @@ export function CardPaymentForm({
     }
   }, [email, onEmailChange]);
 
-  // Cardholder & document always start empty and remain editable
-  const [cardholderName, setCardholderName] = useState("");
-  const [docType, setDocType] = useState<"CPF" | "CNPJ">("CPF");
-  const [docNumber, setDocNumber] = useState("");
+  // Cardholder & document default to buyer info when filled, and remain 100% editable
+  const [cardholderNameOverride, setCardholderNameOverride] = useState<
+    string | null
+  >(null);
+  const [docTypeOverride, setDocTypeOverride] = useState<
+    "CPF" | "CNPJ" | null
+  >(null);
+  const [docNumberOverride, setDocNumberOverride] = useState<string | null>(
+    null
+  );
 
-  // Brand & installments (1x pre-selected, max 6 by env)
+  const defaultCardholderName = `${payer?.firstName ?? ""} ${payer?.lastName ?? ""}`
+    .trim()
+    .toUpperCase();
+  const cardholderName = cardholderNameOverride ?? defaultCardholderName;
+  const docType: "CPF" | "CNPJ" =
+    docTypeOverride ?? payer?.identificationType ?? "CPF";
+  const defaultDocFormatted = payer?.identificationNumber
+    ? formatDocInput(payer.identificationNumber, docType)
+    : "";
+  const docNumber = docNumberOverride ?? defaultDocFormatted;
+
+  // Brand & installments (1x pre-selected, up to 12x by default)
   const [paymentMethodId, setPaymentMethodId] = useState("");
   const [brandLabel, setBrandLabel] = useState("");
   const [installmentOptions, setInstallmentOptions] = useState<
@@ -409,14 +422,20 @@ export function CardPaymentForm({
     [amountCents, amountDecimal, invalidatePendingToken, maxInstallments]
   );
 
-  // Keep latest handleBinChange in a ref so @mercadopago/sdk-react Secure Fields
-  // receive 100% referentially-stable callbacks and NEVER unmount/clear on re-render.
+  // Keep latest handleBinChange and autoFocus flag in refs so @mercadopago/sdk-react
+  // Secure Fields receive 100% referentially-stable callbacks and NEVER unmount/clear.
   const handleBinChangeRef = useRef(handleBinChange);
   useEffect(() => {
     handleBinChangeRef.current = handleBinChange;
   }, [handleBinChange]);
 
+  const autoFocusCardNumberRef = useRef(autoFocusCardNumber);
+  useEffect(() => {
+    autoFocusCardNumberRef.current = autoFocusCardNumber;
+  }, [autoFocusCardNumber]);
+
   const handleCardNumberReady = useCallback(() => {
+    if (!autoFocusCardNumberRef.current) return;
     const mpWin = window as MercadoPagoFieldWindow;
     mpWin.cardNumberInstance?.focus?.();
   }, []);
@@ -494,7 +513,21 @@ export function CardPaymentForm({
       return;
     }
 
-    const cleanEmail = email.trim().toLowerCase();
+    if (validateBeforeSubmit) {
+      const validationMessage = validateBeforeSubmit();
+      if (validationMessage) {
+        setErrorState({
+          code: "VALIDATION_ERROR",
+          message: validationMessage,
+          field: null,
+          retryWithSameToken: false,
+          offerPix: false,
+        });
+        return;
+      }
+    }
+
+    const cleanEmail = (payer?.email ?? email).trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes("@")) {
       setErrorState({
         code: "INVALID_EMAIL",
@@ -605,8 +638,20 @@ export function CardPaymentForm({
           const cleanHolder = cardholderName.trim();
           const cleanDocDigits = digitsOnly(docNumber);
 
+          if (cleanHolder.length < 2) {
+            setErrorState({
+              code: "cc_rejected_bad_filled_cardholder_name",
+              message: "Informe o nome do titular como impresso no cartão.",
+              field: "cardholderName",
+              retryWithSameToken: false,
+              offerPix: false,
+            });
+            focusField("cardholderName");
+            return;
+          }
+
           const tokenResult = await createCardToken({
-            cardholderName: cleanHolder || undefined,
+            cardholderName: cleanHolder,
             identificationType: cleanDocDigits ? docType : undefined,
             identificationNumber: cleanDocDigits || undefined,
           });
@@ -633,19 +678,50 @@ export function CardPaymentForm({
         pendingTokenRef.current = cached;
       }
 
-      const deviceId = getStableDeviceSessionId();
+      const deviceId = getMercadoPagoDeviceSessionId();
       const orderIdempotencyKey = crypto.randomUUID();
-      const cleanDocDigits = digitsOnly(docNumber);
+      const cleanCardDocDigits = digitsOnly(docNumber);
+      const cleanPayerDocDigits = payer?.identificationNumber
+        ? digitsOnly(payer.identificationNumber)
+        : "";
+      const cleanPhoneDigits = payer?.phone ? digitsOnly(payer.phone) : "";
 
       const requestBody = {
         idempotencyKey: orderIdempotencyKey,
-        deviceId,
+        ...(deviceId ? { deviceId } : {}),
         items,
         paymentMethod: "credit_card" as const,
         payer: {
           email: cleanEmail,
+          ...(payer?.firstName?.trim()
+            ? { firstName: payer.firstName.trim() }
+            : {}),
+          ...(payer?.lastName?.trim()
+            ? { lastName: payer.lastName.trim() }
+            : {}),
+          ...(payer?.identificationType && cleanPayerDocDigits
+            ? {
+                identificationType: payer.identificationType,
+                identificationNumber: cleanPayerDocDigits,
+              }
+            : {}),
+          ...(cleanPhoneDigits ? { phone: cleanPhoneDigits } : {}),
           ...(cached.customerId ? { customerId: cached.customerId } : {}),
-          ...(stateUf ? { address: { state: stateUf } } : {}),
+          ...(payer?.address
+            ? {
+                address: {
+                  zipCode: digitsOnly(payer.address.zipCode),
+                  streetName: payer.address.streetName.trim(),
+                  streetNumber: payer.address.streetNumber.trim() || "S/N",
+                  complement: payer.address.complement?.trim() ?? "",
+                  neighborhood: payer.address.neighborhood.trim(),
+                  city: payer.address.city.trim(),
+                  state: payer.address.state.trim().toUpperCase(),
+                },
+              }
+            : stateUf
+              ? { address: { state: stateUf } }
+              : {}),
         },
         card: {
           token: cached.token,
@@ -657,10 +733,10 @@ export function CardPaymentForm({
           ...(cardholderName.trim()
             ? { cardholderName: cardholderName.trim() }
             : {}),
-          ...(cleanDocDigits
+          ...(cleanCardDocDigits
             ? {
                 identificationType: docType,
-                identificationNumber: cleanDocDigits,
+                identificationNumber: cleanCardDocDigits,
               }
             : {}),
         },
@@ -934,7 +1010,7 @@ export function CardPaymentForm({
             </div>
           </div>
 
-          {/* 4. Nome do titular (sempre vazio e editável) */}
+          {/* 4. Nome do titular (pré-preenchido pelo comprador e editável) */}
           <div>
             <label
               htmlFor="card-holder-name"
@@ -950,7 +1026,7 @@ export function CardPaymentForm({
               value={cardholderName}
               onChange={(e) => {
                 invalidatePendingToken();
-                setCardholderName(e.target.value);
+                setCardholderNameOverride(e.target.value);
               }}
               placeholder="Como impresso no cartão"
               className={`mt-1.5 h-11 w-full rounded-xl border bg-white px-3.5 text-sm uppercase text-ink outline-none transition-colors focus:border-cobalt ${
@@ -961,7 +1037,7 @@ export function CardPaymentForm({
             />
           </div>
 
-          {/* 5. CPF do titular (fixo, com link discreto CNPJ; sem validação própria) */}
+          {/* 5. CPF/CNPJ do titular (pré-preenchido pelo comprador e editável) */}
           <div>
             <div className="flex items-center justify-between">
               <label
@@ -976,12 +1052,12 @@ export function CardPaymentForm({
                 onClick={() => {
                   invalidatePendingToken();
                   const next = docType === "CPF" ? "CNPJ" : "CPF";
-                  setDocType(next);
-                  setDocNumber((prev) => formatDocInput(prev, next));
+                  setDocTypeOverride(next);
+                  setDocNumberOverride(formatDocInput(docNumber, next));
                 }}
                 className="text-[11px] font-medium text-ink-muted underline-offset-2 hover:text-cobalt hover:underline"
               >
-                {docType === "CPF" ? "CNPJ" : "CPF"}
+                {docType === "CPF" ? "Usar CNPJ" : "Usar CPF"}
               </button>
             </div>
             <input
@@ -992,7 +1068,7 @@ export function CardPaymentForm({
               value={docNumber}
               onChange={(e) => {
                 invalidatePendingToken();
-                setDocNumber(formatDocInput(e.target.value, docType));
+                setDocNumberOverride(formatDocInput(e.target.value, docType));
               }}
               placeholder={
                 docType === "CPF" ? "000.000.000-00" : "00.000.000/0000-00"

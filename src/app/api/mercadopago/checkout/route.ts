@@ -251,6 +251,7 @@ export async function POST(request: NextRequest) {
       orderNumber,
       totals,
       request: checkoutInput,
+      siteUrl: mpConfig.siteUrl,
     });
 
     let mpResult: Awaited<ReturnType<typeof createMercadoPagoOrder>>;

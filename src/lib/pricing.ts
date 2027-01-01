@@ -13,6 +13,9 @@ export interface CalculatedOrderLine {
   productId: string;
   productSku: string;
   productName: string;
+  productDescription?: string;
+  productCategory?: string;
+  productImageUrl?: string;
   unitPriceCents: number;
   quantity: number;
   lineTotalCents: number;
@@ -110,6 +113,9 @@ export function calculateAuthoritativeOrderTotals(
       productId: product.id,
       productSku: product.sku,
       productName: product.name,
+      productDescription: product.short_description || product.description || product.name,
+      productCategory: product.category,
+      productImageUrl: product.image_url,
       unitPriceCents: product.price_cents,
       quantity,
       lineTotalCents,

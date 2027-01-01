@@ -136,11 +136,7 @@ export const checkoutRequestSchema = z
             "Dados tokenizados do cartão são obrigatórios para pagamento com cartão.",
         });
       }
-      // Credit card min-friction: NO address, NO CEP, NO buyer name/CPF validation, NO cross-check.
-      return;
-    }
-
-    if (data.card) {
+    } else if (data.card) {
       ctx.addIssue({
         code: "custom",
         path: ["card"],
@@ -148,7 +144,8 @@ export const checkoutRequestSchema = z
       });
     }
 
-    // Pix & Boleto preserve existing strict requirements untouched
+    // Standard Mercado Pago best practices: full buyer identity & address for ALL methods
+    // (improves antifraud approval score without requiring 3DS bank challenge).
     if (!data.payer.firstName || data.payer.firstName.length < 2) {
       ctx.addIssue({
         code: "custom",

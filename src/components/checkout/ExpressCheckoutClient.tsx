@@ -2,20 +2,60 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Minus, Plus, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Loader2, Minus, Plus, ShieldCheck } from "lucide-react";
 import { useCart } from "@/components/cart/CartContext";
 import { CardCheckoutPanel } from "@/components/checkout/CardCheckoutPanel";
+import { MercadoPagoSecurityScript } from "@/components/checkout/MercadoPagoSecurityScript";
 import {
+  BRAZIL_STATES,
+  digitsOnly,
   formatBrlFromCents,
   FREE_SHIPPING_THRESHOLD_CENTS,
+  isValidCnpj,
+  isValidCpf,
   STANDARD_SHIPPING_CENTS,
 } from "@/lib/catalog";
-import type { CheckoutResponsePayload, Product } from "@/types/store";
+import type {
+  CheckoutPayerInput,
+  CheckoutResponsePayload,
+  Product,
+} from "@/types/store";
 
 interface ExpressCheckoutClientProps {
   products: Product[];
   publicKey: string;
   environment: "test" | "production";
+}
+
+function formatDoc(value: string, type: "CPF" | "CNPJ"): string {
+  const d = digitsOnly(value);
+  if (type === "CPF") {
+    return d
+      .slice(0, 11)
+      .replace(/(\d{3})(\d)/, "$1.$2")
+      .replace(/(\d{3})(\d)/, "$1.$2")
+      .replace(/(\d{3})(\d{1,2})$/, "$1-$2");
+  }
+  return d
+    .slice(0, 14)
+    .replace(/(\d{2})(\d)/, "$1.$2")
+    .replace(/(\d{3})(\d)/, "$1.$2")
+    .replace(/(\d{3})(\d)/, "$1/$2")
+    .replace(/(\d{4})(\d{1,2})$/, "$1-$2");
+}
+
+function formatCep(value: string): string {
+  return digitsOnly(value)
+    .slice(0, 8)
+    .replace(/^(\d{5})(\d)/, "$1-$2");
+}
+
+function formatPhone(value: string): string {
+  const d = digitsOnly(value).slice(0, 11);
+  if (d.length <= 2) return d;
+  if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+  if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
 }
 
 export function ExpressCheckoutClient({
@@ -30,7 +70,22 @@ export function ExpressCheckoutClient({
     () => products[0]?.id ?? ""
   );
   const [quantity, setQuantity] = useState<number>(1);
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState<string>("");
+  const [identificationType, setIdentificationType] = useState<"CPF" | "CNPJ">(
+    "CPF"
+  );
+  const [identificationNumber, setIdentificationNumber] = useState("");
+  const [phone, setPhone] = useState("");
+  const [zipCode, setZipCode] = useState("");
+  const [streetName, setStreetName] = useState("");
+  const [streetNumber, setStreetNumber] = useState("");
+  const [neighborhood, setNeighborhood] = useState("");
+  const [city, setCity] = useState("");
+  const [stateUf, setStateUf] = useState("");
+  const [cepLoading, setCepLoading] = useState(false);
+
   const [approvedHistory, setApprovedHistory] = useState<
     Array<{ orderNumber: string; totalCents: number }>
   >([]);
@@ -56,6 +111,109 @@ export function ExpressCheckoutClient({
         : [],
     [selectedProduct, quantity]
   );
+
+  const handleLookupCep = useCallback(async (rawCep: string) => {
+    const cleanCep = digitsOnly(rawCep);
+    if (cleanCep.length !== 8) return;
+    setCepLoading(true);
+    try {
+      const response = await fetch(`https://viacep.com.br/ws/${cleanCep}/json/`);
+      if (!response.ok) return;
+      const data = (await response.json()) as {
+        erro?: boolean;
+        logradouro?: string;
+        bairro?: string;
+        localidade?: string;
+        uf?: string;
+      };
+      if (data.erro) return;
+      if (data.logradouro) setStreetName(data.logradouro);
+      if (data.bairro) setNeighborhood(data.bairro);
+      if (data.localidade) setCity(data.localidade);
+      if (
+        data.uf &&
+        (BRAZIL_STATES as readonly string[]).includes(data.uf.toUpperCase())
+      ) {
+        setStateUf(data.uf.toUpperCase());
+      }
+    } catch {
+      // Manual input remains functional
+    } finally {
+      setCepLoading(false);
+    }
+  }, []);
+
+  const payerInput = useMemo<CheckoutPayerInput>(
+    () => ({
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      email: email.trim().toLowerCase(),
+      identificationType,
+      identificationNumber: digitsOnly(identificationNumber),
+      ...(phone.trim() ? { phone: digitsOnly(phone) } : {}),
+      address: {
+        zipCode: digitsOnly(zipCode),
+        streetName: streetName.trim(),
+        streetNumber: streetNumber.trim() || "S/N",
+        neighborhood: neighborhood.trim(),
+        city: city.trim(),
+        state: stateUf.trim().toUpperCase(),
+      },
+    }),
+    [
+      firstName,
+      lastName,
+      email,
+      identificationType,
+      identificationNumber,
+      phone,
+      zipCode,
+      streetName,
+      streetNumber,
+      neighborhood,
+      city,
+      stateUf,
+    ]
+  );
+
+  const validatePayer = useCallback((): string | null => {
+    if (firstName.trim().length < 2) return "Informe o nome do comprador.";
+    if (lastName.trim().length < 2) return "Informe o sobrenome do comprador.";
+    if (!email.trim().includes("@")) return "Informe um e-mail válido.";
+    const cleanDoc = digitsOnly(identificationNumber);
+    if (identificationType === "CPF" && !isValidCpf(cleanDoc)) {
+      return "Informe um CPF válido.";
+    }
+    if (identificationType === "CNPJ" && !isValidCnpj(cleanDoc)) {
+      return "Informe um CNPJ válido.";
+    }
+    const cleanPhone = digitsOnly(phone);
+    if (cleanPhone.length < 10 || cleanPhone.length > 13) {
+      return "Informe um telefone válido com DDD.";
+    }
+    if (digitsOnly(zipCode).length !== 8) return "Informe um CEP válido.";
+    if (streetName.trim().length < 2) return "Informe a rua/avenida.";
+    if (!streetNumber.trim()) return "Informe o número do endereço.";
+    if (neighborhood.trim().length < 2) return "Informe o bairro.";
+    if (city.trim().length < 2) return "Informe a cidade.";
+    if (!(BRAZIL_STATES as readonly string[]).includes(stateUf.trim().toUpperCase())) {
+      return "Selecione a UF.";
+    }
+    return null;
+  }, [
+    firstName,
+    lastName,
+    email,
+    identificationType,
+    identificationNumber,
+    phone,
+    zipCode,
+    streetName,
+    streetNumber,
+    neighborhood,
+    city,
+    stateUf,
+  ]);
 
   const handleSuccess = useCallback(
     (response: CheckoutResponsePayload, mode: "pay" | "pay_and_repeat") => {
@@ -93,6 +251,7 @@ export function ExpressCheckoutClient({
 
   return (
     <main className="min-h-screen w-full overflow-x-hidden bg-canvas px-4 py-6 sm:px-6 sm:py-10">
+      <MercadoPagoSecurityScript view="checkout" />
       <div className="mx-auto w-full max-w-md space-y-4">
         <div className="flex items-center justify-between">
           <div>
@@ -181,17 +340,159 @@ export function ExpressCheckoutClient({
             </div>
           </div>
 
-          {/* Reaproveita integralmente Fases 5 e 6 (E-mail, Cartões Salvos, Formulário, Erros e Pagar e repetir) */}
-          <CardCheckoutPanel allowSavedCards={environment === "test"}
-            publicKey={publicKey}
-            amountCents={totalCents}
-            items={checkoutItems}
-            email={email}
-            onEmailChange={setEmail}
-            onSuccess={handleSuccess}
-            onSwitchToPix={handleSwitchToPix}
-            showPayAndRepeat={true}
-          />
+          {/* Dados do comprador e entrega */}
+          <div className="space-y-3 border-t border-hairline pt-4">
+            <div className="grid grid-cols-2 gap-2.5">
+              <input
+                type="text"
+                autoComplete="given-name"
+                value={firstName}
+                onChange={(e) => setFirstName(e.target.value)}
+                placeholder="Nome"
+                className="h-10 w-full rounded-xl border border-hairline bg-white px-3 text-sm text-ink outline-none focus:border-cobalt"
+              />
+              <input
+                type="text"
+                autoComplete="family-name"
+                value={lastName}
+                onChange={(e) => setLastName(e.target.value)}
+                placeholder="Sobrenome"
+                className="h-10 w-full rounded-xl border border-hairline bg-white px-3 text-sm text-ink outline-none focus:border-cobalt"
+              />
+            </div>
+
+            <input
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="E-mail do comprador"
+              className="h-10 w-full rounded-xl border border-hairline bg-white px-3 text-sm text-ink outline-none focus:border-cobalt"
+            />
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <select
+                value={identificationType}
+                onChange={(e) => {
+                  const next = e.target.value as "CPF" | "CNPJ";
+                  setIdentificationType(next);
+                  setIdentificationNumber((curr) => formatDoc(curr, next));
+                }}
+                className="h-10 rounded-xl border border-hairline bg-white px-2.5 text-sm text-ink outline-none focus:border-cobalt"
+              >
+                <option value="CPF">CPF</option>
+                <option value="CNPJ">CNPJ</option>
+              </select>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={identificationNumber}
+                onChange={(e) =>
+                  setIdentificationNumber(formatDoc(e.target.value, identificationType))
+                }
+                placeholder={
+                  identificationType === "CPF" ? "000.000.000-00" : "00.000.000/0000-00"
+                }
+                className="col-span-2 h-10 w-full rounded-xl border border-hairline bg-white px-3 font-mono text-sm text-ink outline-none focus:border-cobalt"
+              />
+            </div>
+
+            <input
+              type="tel"
+              autoComplete="tel-national"
+              value={phone}
+              onChange={(e) => setPhone(formatPhone(e.target.value))}
+              placeholder="WhatsApp / Telefone (11) 99999-9999"
+              className="h-10 w-full rounded-xl border border-hairline bg-white px-3 font-mono text-sm text-ink outline-none focus:border-cobalt"
+            />
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="relative">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={zipCode}
+                  onChange={(e) => {
+                    const formatted = formatCep(e.target.value);
+                    setZipCode(formatted);
+                    if (digitsOnly(formatted).length === 8) {
+                      void handleLookupCep(formatted);
+                    }
+                  }}
+                  placeholder="CEP"
+                  className="h-10 w-full rounded-xl border border-hairline bg-white px-3 font-mono text-sm text-ink outline-none focus:border-cobalt"
+                />
+                {cepLoading && (
+                  <Loader2 className="absolute right-2.5 top-2.5 h-4 w-4 animate-spin text-ink-muted" />
+                )}
+              </div>
+              <input
+                type="text"
+                value={streetName}
+                onChange={(e) => setStreetName(e.target.value)}
+                placeholder="Rua / Avenida"
+                className="col-span-2 h-10 w-full rounded-xl border border-hairline bg-white px-3 text-sm text-ink outline-none focus:border-cobalt"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <input
+                type="text"
+                value={streetNumber}
+                onChange={(e) => setStreetNumber(e.target.value)}
+                placeholder="Número"
+                className="h-10 w-full rounded-xl border border-hairline bg-white px-3 font-mono text-sm text-ink outline-none focus:border-cobalt"
+              />
+              <input
+                type="text"
+                value={neighborhood}
+                onChange={(e) => setNeighborhood(e.target.value)}
+                placeholder="Bairro"
+                className="col-span-2 h-10 w-full rounded-xl border border-hairline bg-white px-3 text-sm text-ink outline-none focus:border-cobalt"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <input
+                type="text"
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                placeholder="Cidade"
+                className="col-span-2 h-10 w-full rounded-xl border border-hairline bg-white px-3 text-sm text-ink outline-none focus:border-cobalt"
+              />
+              <select
+                value={stateUf}
+                onChange={(e) => setStateUf(e.target.value)}
+                className="h-10 rounded-xl border border-hairline bg-white px-2 font-mono text-sm text-ink outline-none focus:border-cobalt"
+              >
+                <option value="">UF</option>
+                {BRAZIL_STATES.map((uf) => (
+                  <option key={uf} value={uf}>
+                    {uf}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="border-t border-hairline pt-4">
+            <CardCheckoutPanel
+              allowSavedCards={environment === "test"}
+              publicKey={publicKey}
+              amountCents={totalCents}
+              items={checkoutItems}
+              email={email}
+              onEmailChange={setEmail}
+              payer={payerInput}
+              validateBeforeSubmit={validatePayer}
+              stateUf={stateUf || undefined}
+              hideEmailField={true}
+              autoFocusCardNumber={false}
+              onSuccess={handleSuccess}
+              onSwitchToPix={handleSwitchToPix}
+              showPayAndRepeat={true}
+            />
+          </div>
         </section>
 
         {approvedHistory.length > 0 && (

@@ -6,7 +6,10 @@ import {
   type SavedCardSelection,
 } from "@/components/checkout/CardPaymentForm";
 import { SavedCardsList } from "@/components/checkout/SavedCardsList";
-import type { CheckoutResponsePayload } from "@/types/store";
+import type {
+  CheckoutPayerInput,
+  CheckoutResponsePayload,
+} from "@/types/store";
 
 export interface CardCheckoutPanelProps {
   publicKey: string;
@@ -14,6 +17,8 @@ export interface CardCheckoutPanelProps {
   items: Array<{ productId: string; quantity: number }>;
   email: string;
   onEmailChange: (email: string) => void;
+  payer?: CheckoutPayerInput;
+  validateBeforeSubmit?: () => string | null;
   stateUf?: string;
   maxInstallments?: number;
   onSuccess: (
@@ -24,11 +29,12 @@ export interface CardCheckoutPanelProps {
   allowSavedCards?: boolean;
   showPayAndRepeat?: boolean;
   hideEmailField?: boolean;
+  autoFocusCardNumber?: boolean;
 }
 
 /**
- * Reusable card checkout module combining saved-cards listing/CVV-only token flow
- * with the min-friction CardPaymentForm and structured status_detail error handling.
+ * Reusable card checkout module combining optional saved-cards CVV flow
+ * with the standard Mercado Pago CardPaymentForm and structured error handling.
  */
 export function CardCheckoutPanel(props: CardCheckoutPanelProps) {
   const [selectedSavedCard, setSelectedSavedCard] =

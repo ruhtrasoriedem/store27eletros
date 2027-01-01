@@ -269,24 +269,37 @@ describe("Security safeguards & status mapping", () => {
   });
 });
 
-describe("Min-friction credit card checkout & status_detail error mapping", () => {
-  it("accepts credit_card with only email and card token (no address, CEP, buyer name or CPF validation)", () => {
+describe("Standard credit card checkout (no 3DS challenge) & status_detail error mapping", () => {
+  it("builds full official Orders API payload with payer identity, phone, billing & shipping address, enriched items, and validation: never", () => {
     const headphones = FALLBACK_CATALOG_PRODUCTS[0];
     const parsed = checkoutRequestSchema.parse({
       items: [{ productId: headphones.id, quantity: 1 }],
       paymentMethod: "credit_card",
       payer: {
+        firstName: "Carlos",
+        lastName: "Pereira",
         email: "comprador@exemplo.com",
-        customerId: "2000000001-cust",
+        identificationType: "CPF",
+        identificationNumber: "529.982.247-25",
+        phone: "(11) 98765-4321",
+        address: {
+          zipCode: "01310-100",
+          streetName: "Av. Paulista",
+          streetNumber: "1000",
+          complement: "Apto 101",
+          neighborhood: "Bela Vista",
+          city: "São Paulo",
+          state: "SP",
+        },
       },
       card: {
         token: "tok_abcdef0123456789abcdef0123456789",
         paymentMethodId: "master",
-        installments: 6,
-        saveCard: true,
-        cardholderName: "APRO",
+        installments: 12,
+        saveCard: false,
+        cardholderName: "CARLOS PEREIRA",
         identificationType: "CPF",
-        identificationNumber: "11111111111", // intentionally unvalidated
+        identificationNumber: "52998224725",
       },
     });
 
@@ -295,16 +308,48 @@ describe("Min-friction credit card checkout & status_detail error mapping", () =
       FALLBACK_CATALOG_PRODUCTS
     );
     const mpPayload = buildMercadoPagoOrderPayload({
-      externalReference: "ext-card-min",
-      orderNumber: "S27-20270101-MIN01",
+      externalReference: "ext-card-std",
+      orderNumber: "S27-20270101-STD01",
       totals,
       request: parsed,
+      siteUrl: "https://store27eletros.vercel.app",
     });
 
     assert.equal(mpPayload.processing_mode, "automatic");
+    assert.equal(mpPayload.capture_mode, "automatic");
     assert.deepEqual(mpPayload.payer, {
       email: "comprador@exemplo.com",
-      customer_id: "2000000001-cust",
+      entity_type: "individual",
+      first_name: "Carlos",
+      last_name: "Pereira",
+      identification: {
+        type: "CPF",
+        number: "52998224725",
+      },
+      phone: {
+        area_code: "11",
+        number: "987654321",
+      },
+      address: {
+        zip_code: "01310100",
+        street_name: "Av. Paulista",
+        street_number: "1000",
+        neighborhood: "Bela Vista",
+        city: "São Paulo",
+        state: "SP",
+        complement: "Apto 101",
+      },
+    });
+    assert.deepEqual(mpPayload.shipment, {
+      address: {
+        zip_code: "01310100",
+        street_name: "Av. Paulista",
+        street_number: "1000",
+        neighborhood: "Bela Vista",
+        city: "São Paulo",
+        state: "SP",
+        complement: "Apto 101",
+      },
     });
     assert.deepEqual(mpPayload.config, {
       online: {
@@ -312,13 +357,40 @@ describe("Min-friction credit card checkout & status_detail error mapping", () =
           validation: "never",
         },
       },
+      location: {
+        state_id: "BR-SP",
+      },
     });
+    assert.equal(mpPayload.items[0].category_id, "electronics");
+    assert.equal(mpPayload.items[0].type, "physical");
+    assert.equal(
+      mpPayload.items[0].picture_url,
+      `https://store27eletros.vercel.app${headphones.image_url}`
+    );
     assert.deepEqual(mpPayload.transactions.payments[0].payment_method, {
       id: "master",
       type: "credit_card",
       token: "tok_abcdef0123456789abcdef0123456789",
-      installments: 6,
+      installments: 12,
+      statement_descriptor: "STORE27 ELETROS",
     });
+  });
+
+  it("rejects credit_card request missing buyer identity or address", () => {
+    const headphones = FALLBACK_CATALOG_PRODUCTS[0];
+    const result = checkoutRequestSchema.safeParse({
+      items: [{ productId: headphones.id, quantity: 1 }],
+      paymentMethod: "credit_card",
+      payer: {
+        email: "comprador@exemplo.com",
+      },
+      card: {
+        token: "tok_abcdef0123456789abcdef0123456789",
+        paymentMethodId: "master",
+        installments: 1,
+      },
+    });
+    assert.equal(result.success, false);
   });
 
   it("maps every required status_detail to exact message, focus field, and Pix offer", () => {

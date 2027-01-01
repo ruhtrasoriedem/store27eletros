@@ -16,6 +16,10 @@ import {
 } from "lucide-react";
 import { useCart } from "@/components/cart/CartContext";
 import { CardCheckoutPanel } from "@/components/checkout/CardCheckoutPanel";
+import {
+  getMercadoPagoDeviceSessionId,
+  MercadoPagoSecurityScript,
+} from "@/components/checkout/MercadoPagoSecurityScript";
 import { StoreFooter } from "@/components/layout/StoreFooter";
 import { StoreHeader } from "@/components/layout/StoreHeader";
 import {
@@ -26,6 +30,7 @@ import {
   isValidCpf,
 } from "@/lib/catalog";
 import type {
+  CheckoutPayerInput,
   CheckoutPaymentMethod,
   CheckoutRequestPayload,
   CheckoutResponsePayload,
@@ -60,10 +65,21 @@ function formatCepInput(value: string): string {
 
 function formatPhoneInput(value: string): string {
   const d = digitsOnly(value).slice(0, 11);
+  if (d.length <= 2) return d;
+  if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
   if (d.length <= 10) {
-    return d.replace(/^(\d{2})(\d{4})(\d{0,4})/, "($1) $2-$3").trim();
+    return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
   }
-  return d.replace(/^(\d{2})(\d{5})(\d{0,4})/, "($1) $2-$3").trim();
+  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+}
+
+function focusElementById(elementId: string): void {
+  if (typeof document === "undefined") return;
+  const el = document.getElementById(elementId);
+  if (el) {
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.focus();
+  }
 }
 
 export function CheckoutClient({
@@ -74,11 +90,11 @@ export function CheckoutClient({
   const { items, hydrated, subtotalCents, shippingCents, totalCents, clearCart } =
     useCart();
 
-  // Payment method selection (credit_card default for fast card flow; Pix & Boleto untouched)
+  // Payment method selection (credit_card, pix, boleto share buyer & address)
   const [paymentMethod, setPaymentMethod] =
     useState<CheckoutPaymentMethod>("credit_card");
 
-  // Buyer & address fields (used for Pix / Boleto; NOT required for credit_card)
+  // Buyer & address fields (shared across credit_card, Pix, and Boleto)
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
@@ -147,6 +163,109 @@ export function CheckoutClient({
     [items]
   );
 
+  const payerInput = useMemo<CheckoutPayerInput>(
+    () => ({
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      email: email.trim().toLowerCase(),
+      identificationType,
+      identificationNumber: digitsOnly(identificationNumber),
+      ...(phone.trim() ? { phone: digitsOnly(phone) } : {}),
+      address: {
+        zipCode: digitsOnly(zipCode),
+        streetName: streetName.trim(),
+        streetNumber: streetNumber.trim() || "S/N",
+        complement: complement.trim(),
+        neighborhood: neighborhood.trim(),
+        city: city.trim(),
+        state: stateUf.trim().toUpperCase(),
+      },
+    }),
+    [
+      firstName,
+      lastName,
+      email,
+      identificationType,
+      identificationNumber,
+      phone,
+      zipCode,
+      streetName,
+      streetNumber,
+      complement,
+      neighborhood,
+      city,
+      stateUf,
+    ]
+  );
+
+  const validatePayerAndAddress = useCallback((): string | null => {
+    if (firstName.trim().length < 2) {
+      focusElementById("payer-first-name");
+      return "Informe seu nome.";
+    }
+    if (lastName.trim().length < 2) {
+      focusElementById("payer-last-name");
+      return "Informe seu sobrenome.";
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      focusElementById("payer-email");
+      return "Informe um e-mail válido.";
+    }
+    const cleanDoc = digitsOnly(identificationNumber);
+    if (identificationType === "CPF" && !isValidCpf(cleanDoc)) {
+      focusElementById("payer-doc-number");
+      return "Informe um CPF válido.";
+    }
+    if (identificationType === "CNPJ" && !isValidCnpj(cleanDoc)) {
+      focusElementById("payer-doc-number");
+      return "Informe um CNPJ válido.";
+    }
+    const cleanPhone = digitsOnly(phone);
+    if (cleanPhone.length < 10 || cleanPhone.length > 13) {
+      focusElementById("payer-phone");
+      return "Informe um telefone/WhatsApp válido com DDD.";
+    }
+    if (digitsOnly(zipCode).length !== 8) {
+      focusElementById("address-zip");
+      return "Informe um CEP válido com 8 dígitos.";
+    }
+    if (streetName.trim().length < 2) {
+      focusElementById("address-street");
+      return "Informe a rua ou avenida.";
+    }
+    if (!streetNumber.trim()) {
+      focusElementById("address-number");
+      return "Informe o número do endereço.";
+    }
+    if (neighborhood.trim().length < 2) {
+      focusElementById("address-neighborhood");
+      return "Informe o bairro.";
+    }
+    if (city.trim().length < 2) {
+      focusElementById("address-city");
+      return "Informe a cidade.";
+    }
+    if (!(BRAZIL_STATES as readonly string[]).includes(stateUf.trim().toUpperCase())) {
+      focusElementById("address-state");
+      return "Selecione o estado (UF).";
+    }
+    return null;
+  }, [
+    firstName,
+    lastName,
+    email,
+    identificationType,
+    identificationNumber,
+    phone,
+    zipCode,
+    streetName,
+    streetNumber,
+    neighborhood,
+    city,
+    stateUf,
+  ]);
+
   const handleOrderApprovedRedirect = useCallback(
     (data: CheckoutResponsePayload) => {
       try {
@@ -182,17 +301,9 @@ export function CheckoutClient({
       return;
     }
 
-    const cleanDoc = digitsOnly(identificationNumber);
-    if (identificationType === "CPF" && !isValidCpf(cleanDoc)) {
-      setFormError("Informe um CPF válido.");
-      return;
-    }
-    if (identificationType === "CNPJ" && !isValidCnpj(cleanDoc)) {
-      setFormError("Informe um CNPJ válido.");
-      return;
-    }
-    if (digitsOnly(zipCode).length !== 8) {
-      setFormError("Informe um CEP válido com 8 dígitos.");
+    const validationError = validatePayerAndAddress();
+    if (validationError) {
+      setFormError(validationError);
       return;
     }
 
@@ -201,28 +312,14 @@ export function CheckoutClient({
       const activeIdempotencyKey =
         idempotencyKeyRef.current || crypto.randomUUID();
       idempotencyKeyRef.current = activeIdempotencyKey;
+      const deviceId = getMercadoPagoDeviceSessionId();
 
-      const checkoutPayload: CheckoutRequestPayload = {
+      const checkoutPayload: CheckoutRequestPayload & { deviceId?: string } = {
         idempotencyKey: activeIdempotencyKey,
+        ...(deviceId ? { deviceId } : {}),
         items: cartItemPayload,
         paymentMethod,
-        payer: {
-          firstName: firstName.trim(),
-          lastName: lastName.trim(),
-          email: email.trim().toLowerCase(),
-          identificationType,
-          identificationNumber: cleanDoc,
-          ...(phone.trim() ? { phone: digitsOnly(phone) } : {}),
-          address: {
-            zipCode: digitsOnly(zipCode),
-            streetName: streetName.trim(),
-            streetNumber: streetNumber.trim() || "S/N",
-            complement: complement.trim(),
-            neighborhood: neighborhood.trim(),
-            city: city.trim(),
-            state: stateUf || "SP",
-          },
-        },
+        payer: payerInput,
       };
 
       const response = await fetch("/api/mercadopago/checkout", {
@@ -230,6 +327,7 @@ export function CheckoutClient({
         headers: {
           "Content-Type": "application/json",
           "X-Idempotency-Key": activeIdempotencyKey,
+          ...(deviceId ? { "X-Meli-Session-Id": deviceId } : {}),
         },
         body: JSON.stringify(checkoutPayload),
       });
@@ -259,6 +357,7 @@ export function CheckoutClient({
 
   return (
     <div className="flex min-h-screen flex-col overflow-x-hidden">
+      <MercadoPagoSecurityScript view="checkout" />
       <StoreHeader environment={environment} showCartButton={false} />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-8 sm:py-10">
@@ -313,15 +412,316 @@ export function CheckoutClient({
           </div>
         ) : (
           <div className="grid gap-8 lg:grid-cols-12 lg:items-start">
-            {/* Left column: Payment selector + active flow */}
+            {/* Left column: Buyer details, Shipping address, Payment method */}
             <div className="space-y-6 lg:col-span-7">
+              {/* 1. Dados do comprador */}
               <section className="rounded-2xl border border-hairline bg-card p-5 sm:p-6">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-semibold tracking-tight text-ink">
-                    Forma de pagamento
+                    1. Dados do comprador
                   </h2>
                   <span className="font-mono text-[11px] text-ink-muted">
-                    Orders API
+                    Sem cadastro
+                  </span>
+                </div>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="payer-first-name"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      Nome
+                    </label>
+                    <input
+                      id="payer-first-name"
+                      type="text"
+                      autoComplete="given-name"
+                      required
+                      value={firstName}
+                      onChange={(e) => setFirstName(e.target.value)}
+                      placeholder="Ex.: Mariana"
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="payer-last-name"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      Sobrenome
+                    </label>
+                    <input
+                      id="payer-last-name"
+                      type="text"
+                      autoComplete="family-name"
+                      required
+                      value={lastName}
+                      onChange={(e) => setLastName(e.target.value)}
+                      placeholder="Ex.: Silva"
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="payer-email"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      E-mail
+                    </label>
+                    <input
+                      id="payer-email"
+                      type="email"
+                      autoComplete="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="cliente@exemplo.com.br"
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="payer-doc-type"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      Documento
+                    </label>
+                    <select
+                      id="payer-doc-type"
+                      value={identificationType}
+                      onChange={(e) => {
+                        const nextType = e.target.value as "CPF" | "CNPJ";
+                        setIdentificationType(nextType);
+                        setIdentificationNumber((curr) =>
+                          formatCpfCnpjInput(curr, nextType)
+                        );
+                      }}
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    >
+                      <option value="CPF">CPF</option>
+                      <option value="CNPJ">CNPJ</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="payer-doc-number"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      Número do {identificationType}
+                    </label>
+                    <input
+                      id="payer-doc-number"
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      value={identificationNumber}
+                      onChange={(e) =>
+                        setIdentificationNumber(
+                          formatCpfCnpjInput(e.target.value, identificationType)
+                        )
+                      }
+                      placeholder={
+                        identificationType === "CPF"
+                          ? "000.000.000-00"
+                          : "00.000.000/0000-00"
+                      }
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 font-mono text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="payer-phone"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      WhatsApp / Telefone com DDD
+                    </label>
+                    <input
+                      id="payer-phone"
+                      type="tel"
+                      autoComplete="tel-national"
+                      required
+                      value={phone}
+                      onChange={(e) => setPhone(formatPhoneInput(e.target.value))}
+                      placeholder="(11) 99999-9999"
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 font-mono text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    />
+                  </div>
+                </div>
+              </section>
+
+              {/* 2. Endereço de entrega e cobrança */}
+              <section className="rounded-2xl border border-hairline bg-card p-5 sm:p-6">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-semibold tracking-tight text-ink">
+                    2. Endereço de entrega
+                  </h2>
+                  <span className="font-mono text-[11px] text-ink-muted">
+                    Busca automática por CEP
+                  </span>
+                </div>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-6">
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="address-zip"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      CEP
+                    </label>
+                    <div className="relative mt-1.5">
+                      <input
+                        id="address-zip"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="postal-code"
+                        required
+                        value={zipCode}
+                        onChange={(e) => {
+                          const formatted = formatCepInput(e.target.value);
+                          setZipCode(formatted);
+                          if (digitsOnly(formatted).length === 8) {
+                            void handleLookupCep(formatted);
+                          }
+                        }}
+                        placeholder="01310-100"
+                        className="h-11 w-full rounded-xl border border-hairline bg-white px-3.5 font-mono text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                      />
+                      {cepLoading && (
+                        <Loader2 className="absolute right-3 top-3 h-4 w-4 animate-spin text-ink-muted" />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label
+                      htmlFor="address-street"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      Rua / Avenida
+                    </label>
+                    <input
+                      id="address-street"
+                      type="text"
+                      autoComplete="address-line1"
+                      required
+                      value={streetName}
+                      onChange={(e) => setStreetName(e.target.value)}
+                      placeholder="Av. Paulista"
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="address-number"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      Número
+                    </label>
+                    <input
+                      id="address-number"
+                      type="text"
+                      required
+                      value={streetNumber}
+                      onChange={(e) => setStreetNumber(e.target.value)}
+                      placeholder="1000"
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 font-mono text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label
+                      htmlFor="address-complement"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      Complemento (opcional)
+                    </label>
+                    <input
+                      id="address-complement"
+                      type="text"
+                      autoComplete="address-line2"
+                      value={complement}
+                      onChange={(e) => setComplement(e.target.value)}
+                      placeholder="Apto 101"
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="address-neighborhood"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      Bairro
+                    </label>
+                    <input
+                      id="address-neighborhood"
+                      type="text"
+                      required
+                      value={neighborhood}
+                      onChange={(e) => setNeighborhood(e.target.value)}
+                      placeholder="Bela Vista"
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label
+                      htmlFor="address-city"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      Cidade
+                    </label>
+                    <input
+                      id="address-city"
+                      type="text"
+                      autoComplete="address-level2"
+                      required
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                      placeholder="São Paulo"
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-1">
+                    <label
+                      htmlFor="address-state"
+                      className="block text-xs font-medium text-ink-secondary"
+                    >
+                      UF
+                    </label>
+                    <select
+                      id="address-state"
+                      value={stateUf}
+                      onChange={(e) => setStateUf(e.target.value)}
+                      className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-2 font-mono text-sm text-ink outline-none transition-colors focus:border-cobalt"
+                    >
+                      <option value="">UF</option>
+                      {BRAZIL_STATES.map((uf) => (
+                        <option key={uf} value={uf}>
+                          {uf}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </section>
+
+              {/* 3. Forma de pagamento */}
+              <section className="rounded-2xl border border-hairline bg-card p-5 sm:p-6">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-semibold tracking-tight text-ink">
+                    3. Forma de pagamento
+                  </h2>
+                  <span className="font-mono text-[11px] text-ink-muted">
+                    Mercado Pago
                   </span>
                 </div>
 
@@ -336,7 +736,10 @@ export function CheckoutClient({
                     type="button"
                     role="tab"
                     aria-selected={paymentMethod === "credit_card"}
-                    onClick={() => setPaymentMethod("credit_card")}
+                    onClick={() => {
+                      setFormError(null);
+                      setPaymentMethod("credit_card");
+                    }}
                     className={`flex flex-col items-center gap-1 rounded-xl border px-2.5 py-3 text-xs font-semibold transition-all ${
                       paymentMethod === "credit_card"
                         ? "border-cobalt bg-cobalt/5 text-cobalt"
@@ -346,7 +749,7 @@ export function CheckoutClient({
                     <CreditCard className="h-5 w-5" />
                     <span>Cartão</span>
                     <span className="text-[10px] font-normal opacity-80">
-                      Direto
+                      Até 12x
                     </span>
                   </button>
 
@@ -355,7 +758,10 @@ export function CheckoutClient({
                     type="button"
                     role="tab"
                     aria-selected={paymentMethod === "pix"}
-                    onClick={() => setPaymentMethod("pix")}
+                    onClick={() => {
+                      setFormError(null);
+                      setPaymentMethod("pix");
+                    }}
                     className={`flex flex-col items-center gap-1 rounded-xl border px-2.5 py-3 text-xs font-semibold transition-all ${
                       paymentMethod === "pix"
                         ? "border-cobalt bg-cobalt/5 text-cobalt"
@@ -374,7 +780,10 @@ export function CheckoutClient({
                     type="button"
                     role="tab"
                     aria-selected={paymentMethod === "boleto"}
-                    onClick={() => setPaymentMethod("boleto")}
+                    onClick={() => {
+                      setFormError(null);
+                      setPaymentMethod("boleto");
+                    }}
                     className={`flex flex-col items-center gap-1 rounded-xl border px-2.5 py-3 text-xs font-semibold transition-all ${
                       paymentMethod === "boleto"
                         ? "border-cobalt bg-cobalt/5 text-cobalt"
@@ -389,28 +798,33 @@ export function CheckoutClient({
                   </button>
                 </div>
 
-                {/* Credit Card: zero extra buyer/address steps */}
+                {/* Credit Card: standard Checkout Transparente without 3DS challenge */}
                 {paymentMethod === "credit_card" && (
                   <div className="mt-5">
-                    <CardCheckoutPanel allowSavedCards={environment === "test"}
+                    <CardCheckoutPanel
+                      allowSavedCards={environment === "test"}
                       publicKey={publicKey}
                       amountCents={totalCents}
                       items={cartItemPayload}
                       email={email}
                       onEmailChange={setEmail}
+                      payer={payerInput}
+                      validateBeforeSubmit={validatePayerAndAddress}
                       stateUf={stateUf || undefined}
+                      hideEmailField={true}
+                      autoFocusCardNumber={false}
                       onSuccess={(res) => handleOrderApprovedRedirect(res)}
                       onSwitchToPix={() => setPaymentMethod("pix")}
                     />
                   </div>
                 )}
 
-                {/* Pix & Boleto: preserved untouched */}
+                {/* Pix & Boleto */}
                 {paymentMethod !== "credit_card" && (
                   <form
                     id="store27-checkout-form"
                     onSubmit={handleNonCardSubmit}
-                    className="mt-5 space-y-6"
+                    className="mt-5 space-y-5"
                   >
                     {paymentMethod === "pix" && (
                       <div className="rounded-xl border border-hairline bg-canvas p-4 text-sm text-ink-secondary">
@@ -436,272 +850,6 @@ export function CheckoutClient({
                         </p>
                       </div>
                     )}
-
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <div>
-                        <label
-                          htmlFor="payer-first-name"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          Nome
-                        </label>
-                        <input
-                          id="payer-first-name"
-                          type="text"
-                          required
-                          value={firstName}
-                          onChange={(e) => setFirstName(e.target.value)}
-                          placeholder="Ex.: Mariana"
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="payer-last-name"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          Sobrenome
-                        </label>
-                        <input
-                          id="payer-last-name"
-                          type="text"
-                          required
-                          value={lastName}
-                          onChange={(e) => setLastName(e.target.value)}
-                          placeholder="Ex.: Silva"
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <label
-                          htmlFor="payer-email"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          E-mail
-                        </label>
-                        <input
-                          id="payer-email"
-                          type="email"
-                          required
-                          value={email}
-                          onChange={(e) => setEmail(e.target.value)}
-                          placeholder="cliente@exemplo.com.br"
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="payer-doc-type"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          Documento
-                        </label>
-                        <select
-                          id="payer-doc-type"
-                          value={identificationType}
-                          onChange={(e) => {
-                            const nextType = e.target.value as "CPF" | "CNPJ";
-                            setIdentificationType(nextType);
-                            setIdentificationNumber((curr) =>
-                              formatCpfCnpjInput(curr, nextType)
-                            );
-                          }}
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        >
-                          <option value="CPF">CPF</option>
-                          <option value="CNPJ">CNPJ</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="payer-doc-number"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          Número do {identificationType}
-                        </label>
-                        <input
-                          id="payer-doc-number"
-                          type="text"
-                          inputMode="numeric"
-                          required
-                          value={identificationNumber}
-                          onChange={(e) =>
-                            setIdentificationNumber(
-                              formatCpfCnpjInput(e.target.value, identificationType)
-                            )
-                          }
-                          placeholder={
-                            identificationType === "CPF"
-                              ? "000.000.000-00"
-                              : "00.000.000/0000-00"
-                          }
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 font-mono text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <label
-                          htmlFor="payer-phone"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          WhatsApp / Telefone (opcional)
-                        </label>
-                        <input
-                          id="payer-phone"
-                          type="tel"
-                          value={phone}
-                          onChange={(e) => setPhone(formatPhoneInput(e.target.value))}
-                          placeholder="(11) 99999-9999"
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 font-mono text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid gap-4 border-t border-hairline pt-5 sm:grid-cols-6">
-                      <div className="sm:col-span-2">
-                        <label
-                          htmlFor="address-zip"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          CEP
-                        </label>
-                        <div className="relative mt-1.5">
-                          <input
-                            id="address-zip"
-                            type="text"
-                            inputMode="numeric"
-                            required
-                            value={zipCode}
-                            onChange={(e) => {
-                              const formatted = formatCepInput(e.target.value);
-                              setZipCode(formatted);
-                              if (digitsOnly(formatted).length === 8) {
-                                void handleLookupCep(formatted);
-                              }
-                            }}
-                            placeholder="01310-100"
-                            className="h-11 w-full rounded-xl border border-hairline bg-white px-3.5 font-mono text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                          />
-                          {cepLoading && (
-                            <Loader2 className="absolute right-3 top-3 h-4 w-4 animate-spin text-ink-muted" />
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="sm:col-span-4">
-                        <label
-                          htmlFor="address-street"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          Rua / Avenida
-                        </label>
-                        <input
-                          id="address-street"
-                          type="text"
-                          required
-                          value={streetName}
-                          onChange={(e) => setStreetName(e.target.value)}
-                          placeholder="Av. Paulista"
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <label
-                          htmlFor="address-number"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          Número
-                        </label>
-                        <input
-                          id="address-number"
-                          type="text"
-                          required
-                          value={streetNumber}
-                          onChange={(e) => setStreetNumber(e.target.value)}
-                          placeholder="1000"
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 font-mono text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-4">
-                        <label
-                          htmlFor="address-complement"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          Complemento (opcional)
-                        </label>
-                        <input
-                          id="address-complement"
-                          type="text"
-                          value={complement}
-                          onChange={(e) => setComplement(e.target.value)}
-                          placeholder="Apto 101"
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <label
-                          htmlFor="address-neighborhood"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          Bairro
-                        </label>
-                        <input
-                          id="address-neighborhood"
-                          type="text"
-                          required
-                          value={neighborhood}
-                          onChange={(e) => setNeighborhood(e.target.value)}
-                          placeholder="Bela Vista"
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-3">
-                        <label
-                          htmlFor="address-city"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          Cidade
-                        </label>
-                        <input
-                          id="address-city"
-                          type="text"
-                          required
-                          value={city}
-                          onChange={(e) => setCity(e.target.value)}
-                          placeholder="São Paulo"
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-3.5 text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-1">
-                        <label
-                          htmlFor="address-state"
-                          className="block text-xs font-medium text-ink-secondary"
-                        >
-                          UF
-                        </label>
-                        <select
-                          id="address-state"
-                          value={stateUf || "SP"}
-                          onChange={(e) => setStateUf(e.target.value)}
-                          className="mt-1.5 h-11 w-full rounded-xl border border-hairline bg-white px-2.5 font-mono text-sm text-ink outline-none transition-colors focus:border-cobalt"
-                        >
-                          {BRAZIL_STATES.map((uf) => (
-                            <option key={uf} value={uf}>
-                              {uf}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
 
                     {formError && (
                       <div

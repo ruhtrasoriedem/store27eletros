@@ -1,3 +1,4 @@
+import { MercadoPagoSecurityScript } from "@/components/checkout/MercadoPagoSecurityScript";
 import { StorefrontClient } from "@/components/storefront/StorefrontClient";
 import { resolveRuntimeEnvironment } from "@/lib/mercadopago/config";
 import { listStorefrontProducts } from "@/lib/supabase/server";
@@ -11,10 +12,13 @@ export default async function HomePage() {
   );
 
   return (
-    <StorefrontClient
-      products={products}
-      catalogSource={source}
-      environment={environment}
-    />
+    <>
+      <MercadoPagoSecurityScript view="home" />
+      <StorefrontClient
+        products={products}
+        catalogSource={source}
+        environment={environment}
+      />
+    </>
   );
 }
