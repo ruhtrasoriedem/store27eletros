@@ -1,4 +1,4 @@
-import { centsToDecimalString } from "@/lib/catalog";
+import { BRAZIL_STATES, centsToDecimalString } from "@/lib/catalog";
 import type { CalculatedOrderTotals } from "@/lib/pricing";
 import type { ValidatedCheckoutRequest } from "@/lib/validation/checkout";
 
@@ -10,9 +10,10 @@ export interface MercadoPagoOrderCreateRequest {
   description: string;
   payer: {
     email: string;
-    first_name: string;
-    last_name: string;
-    identification: {
+    customer_id?: string;
+    first_name?: string;
+    last_name?: string;
+    identification?: {
       type: "CPF" | "CNPJ";
       number: string;
     };
@@ -26,8 +27,8 @@ export interface MercadoPagoOrderCreateRequest {
       complement?: string;
     };
   };
-  config: {
-    location: {
+  config?: {
+    location?: {
       state_id: string;
     };
   };
@@ -55,6 +56,7 @@ export interface MercadoPagoOrderCreateRequest {
             type: "credit_card";
             token: string;
             installments: number;
+            three_d_secure_mode: "not_supported";
           };
     }>;
   };
@@ -63,7 +65,8 @@ export interface MercadoPagoOrderCreateRequest {
 /**
  * Builds an official Mercado Pago Orders API (POST /v1/orders) payload.
  * Guarantees exact reconciliation: total_amount === sum(items) === payments[0].amount.
- * Never sets top-level `expiration_time` in automatic mode (per official MP spec).
+ * For credit_card: minimal payer ({ email, customer_id? }), optional state_id,
+ * and three_d_secure_mode: "not_supported". Pix and Boleto remain untouched.
  */
 export function buildMercadoPagoOrderPayload(params: {
   externalReference: string;
@@ -81,7 +84,6 @@ export function buildMercadoPagoOrderPayload(params: {
     external_code: line.productSku,
   }));
 
-  // Orders API requires sum(unit_price * quantity) === total_amount when items are sent.
   if (totals.shippingCents > 0) {
     items.push({
       title: "Frete Expresso Brasil",
@@ -91,52 +93,88 @@ export function buildMercadoPagoOrderPayload(params: {
     });
   }
 
-  const payerAddress = {
-    zip_code: request.payer.address.zipCode,
-    street_name: request.payer.address.streetName,
-    street_number: request.payer.address.streetNumber || "S/N",
-    neighborhood: request.payer.address.neighborhood,
-    city: request.payer.address.city,
-    state: request.payer.address.state,
-    ...(request.payer.address.complement
-      ? { complement: request.payer.address.complement }
-      : {}),
-  };
+  const rawState = request.payer.address?.state?.trim().toUpperCase() ?? "";
+  const validState = (BRAZIL_STATES as readonly string[]).includes(rawState)
+    ? rawState
+    : null;
 
-  let paymentEntry: MercadoPagoOrderCreateRequest["transactions"]["payments"][number];
-
-  if (request.paymentMethod === "pix") {
-    paymentEntry = {
-      amount: totalAmount,
-      expiration_time: "PT30M",
-      payment_method: {
-        id: "pix",
-        type: "bank_transfer",
-      },
-    };
-  } else if (request.paymentMethod === "boleto") {
-    paymentEntry = {
-      amount: totalAmount,
-      expiration_time: "P3D",
-      payment_method: {
-        id: "boleto",
-        type: "ticket",
-      },
-    };
-  } else {
+  if (request.paymentMethod === "credit_card") {
     if (!request.card) {
       throw new Error("Token do cartão ausente para pagamento via cartão de crédito.");
     }
-    paymentEntry = {
-      amount: totalAmount,
-      payment_method: {
-        id: request.card.paymentMethodId,
-        type: "credit_card",
-        token: request.card.token,
-        installments: request.card.installments,
+
+    const payer: MercadoPagoOrderCreateRequest["payer"] = {
+      email: request.payer.email,
+      ...(request.payer.customerId
+        ? { customer_id: request.payer.customerId }
+        : {}),
+    };
+
+    return {
+      type: "online",
+      processing_mode: "automatic",
+      total_amount: totalAmount,
+      external_reference: externalReference,
+      description: `Store27 Eletros - Pedido ${orderNumber}`,
+      payer,
+      ...(validState
+        ? {
+            config: {
+              location: {
+                state_id: `BR-${validState}`,
+              },
+            },
+          }
+        : {}),
+      items,
+      transactions: {
+        payments: [
+          {
+            amount: totalAmount,
+            payment_method: {
+              id: request.card.paymentMethodId,
+              type: "credit_card",
+              token: request.card.token,
+              installments: request.card.installments,
+              three_d_secure_mode: "not_supported",
+            },
+          },
+        ],
       },
     };
   }
+
+  const address = request.payer.address;
+  const payerAddress = address
+    ? {
+        zip_code: address.zipCode,
+        street_name: address.streetName,
+        street_number: address.streetNumber || "S/N",
+        neighborhood: address.neighborhood,
+        city: address.city,
+        state: address.state,
+        ...(address.complement ? { complement: address.complement } : {}),
+      }
+    : undefined;
+
+  const paymentEntry: MercadoPagoOrderCreateRequest["transactions"]["payments"][number] =
+    request.paymentMethod === "pix"
+      ? {
+          amount: totalAmount,
+          expiration_time: "PT30M",
+          payment_method: {
+            id: "pix",
+            type: "bank_transfer",
+          },
+        }
+      : {
+          amount: totalAmount,
+          expiration_time: "P3D",
+          payment_method: {
+            id: "boleto",
+            type: "ticket",
+          },
+        };
 
   return {
     type: "online",
@@ -148,17 +186,25 @@ export function buildMercadoPagoOrderPayload(params: {
       email: request.payer.email,
       first_name: request.payer.firstName,
       last_name: request.payer.lastName,
-      identification: {
-        type: request.payer.identificationType,
-        number: request.payer.identificationNumber,
-      },
-      address: payerAddress,
+      ...(request.payer.identificationType && request.payer.identificationNumber
+        ? {
+            identification: {
+              type: request.payer.identificationType,
+              number: request.payer.identificationNumber,
+            },
+          }
+        : {}),
+      ...(payerAddress ? { address: payerAddress } : {}),
     },
-    config: {
-      location: {
-        state_id: `BR-${request.payer.address.state}`,
-      },
-    },
+    ...(validState
+      ? {
+          config: {
+            location: {
+              state_id: `BR-${validState}`,
+            },
+          },
+        }
+      : {}),
     items,
     transactions: {
       payments: [paymentEntry],

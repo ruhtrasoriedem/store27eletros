@@ -66,22 +66,30 @@ async function parseErrorResponse(
  */
 export async function createMercadoPagoOrder(
   payload: MercadoPagoOrderCreateRequest,
-  idempotencyKey: string
+  idempotencyKey: string,
+  options?: { deviceSessionId?: string }
 ): Promise<{ order: MercadoPagoOrderResponse; environment: "test" | "production" }> {
   const config = getMercadoPagoServerConfig();
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${config.accessToken}`,
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "X-Idempotency-Key": idempotencyKey,
+  };
+
+  const sessionId = options?.deviceSessionId?.trim();
+  if (sessionId) {
+    headers["X-Meli-Session-Id"] = sessionId;
+  }
+
   try {
     const response = await fetch(MERCADO_PAGO_ORDERS_BASE_URL, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${config.accessToken}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-Idempotency-Key": idempotencyKey,
-      },
+      headers,
       body: JSON.stringify(payload),
       cache: "no-store",
       signal: controller.signal,

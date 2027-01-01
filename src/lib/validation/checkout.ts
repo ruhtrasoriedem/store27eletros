@@ -14,7 +14,7 @@ const FORBIDDEN_RAW_CARD_FIELDS = [
   "expirationYear",
 ] as const;
 
-const addressSchema = z.object({
+const fullAddressSchema = z.object({
   zipCode: z
     .string()
     .transform((v) => digitsOnly(v))
@@ -35,36 +35,35 @@ const addressSchema = z.object({
     ),
 });
 
-const payerSchema = z
+const optionalAddressSchema = z
   .object({
-    firstName: z.string().trim().min(2, "Informe o nome.").max(60),
-    lastName: z.string().trim().min(2, "Informe o sobrenome.").max(60),
-    email: z.string().trim().toLowerCase().email("Informe um e-mail válido.").max(120),
-    identificationType: z.enum(["CPF", "CNPJ"]),
-    identificationNumber: z.string().transform((v) => digitsOnly(v)),
-    phone: z
-      .string()
-      .optional()
-      .transform((v) => (v ? digitsOnly(v) : undefined))
-      .refine((v) => !v || (v.length >= 10 && v.length <= 13), "Telefone inválido."),
-    address: addressSchema,
+    zipCode: z.string().optional().default(""),
+    streetName: z.string().trim().max(100).optional().default(""),
+    streetNumber: z.string().trim().max(10).optional().default(""),
+    complement: z.string().trim().max(60).optional().default(""),
+    neighborhood: z.string().trim().max(55).optional().default(""),
+    city: z.string().trim().max(40).optional().default(""),
+    state: z.string().trim().toUpperCase().max(2).optional().default(""),
   })
-  .superRefine((payer, ctx) => {
-    if (payer.identificationType === "CPF" && !isValidCpf(payer.identificationNumber)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["identificationNumber"],
-        message: "CPF inválido.",
-      });
-    }
-    if (payer.identificationType === "CNPJ" && !isValidCnpj(payer.identificationNumber)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["identificationNumber"],
-        message: "CNPJ inválido.",
-      });
-    }
-  });
+  .optional();
+
+const payerSchema = z.object({
+  firstName: z.string().trim().max(60).optional().default(""),
+  lastName: z.string().trim().max(60).optional().default(""),
+  email: z.string().trim().toLowerCase().email("Informe um e-mail válido.").max(120),
+  customerId: z.string().trim().max(80).optional(),
+  identificationType: z.enum(["CPF", "CNPJ"]).optional(),
+  identificationNumber: z
+    .string()
+    .optional()
+    .transform((v) => (v ? digitsOnly(v) : "")),
+  phone: z
+    .string()
+    .optional()
+    .transform((v) => (v ? digitsOnly(v) : undefined))
+    .refine((v) => !v || (v.length >= 10 && v.length <= 13), "Telefone inválido."),
+  address: optionalAddressSchema,
+});
 
 const cardSchema = z
   .object({
@@ -73,6 +72,7 @@ const cardSchema = z
       .trim()
       .min(16, "Token de cartão inválido.")
       .max(64, "Token de cartão inválido."),
+    saveToken: z.string().trim().min(16).max(64).optional(),
     paymentMethodId: z
       .string()
       .trim()
@@ -89,6 +89,14 @@ const cardSchema = z
       .trim()
       .regex(/^\d{4}$/)
       .optional(),
+    cardId: z.string().trim().max(80).optional(),
+    saveCard: z.boolean().optional().default(false),
+    cardholderName: z.string().trim().max(120).optional(),
+    identificationType: z.enum(["CPF", "CNPJ"]).optional(),
+    identificationNumber: z
+      .string()
+      .optional()
+      .transform((v) => (v ? digitsOnly(v) : "")),
   })
   .strict();
 
@@ -101,6 +109,7 @@ export const checkoutRequestSchema = z
       .max(64)
       .regex(/^[A-Za-z0-9_-]+$/, "Chave de idempotência inválida.")
       .optional(),
+    deviceId: z.string().trim().max(128).optional(),
     items: z
       .array(
         z
@@ -118,19 +127,77 @@ export const checkoutRequestSchema = z
   })
   .strict()
   .superRefine((data, ctx) => {
-    if (data.paymentMethod === "credit_card" && !data.card) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["card"],
-        message: "Dados tokenizados do cartão são obrigatórios para pagamento com cartão.",
-      });
+    if (data.paymentMethod === "credit_card") {
+      if (!data.card) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["card"],
+          message:
+            "Dados tokenizados do cartão são obrigatórios para pagamento com cartão.",
+        });
+      }
+      // Credit card min-friction: NO address, NO CEP, NO buyer name/CPF validation, NO cross-check.
+      return;
     }
-    if (data.paymentMethod !== "credit_card" && data.card) {
+
+    if (data.card) {
       ctx.addIssue({
         code: "custom",
         path: ["card"],
         message: "Token de cartão não deve ser enviado para Pix ou Boleto.",
       });
+    }
+
+    // Pix & Boleto preserve existing strict requirements untouched
+    if (!data.payer.firstName || data.payer.firstName.length < 2) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["payer", "firstName"],
+        message: "Informe o nome.",
+      });
+    }
+    if (!data.payer.lastName || data.payer.lastName.length < 2) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["payer", "lastName"],
+        message: "Informe o sobrenome.",
+      });
+    }
+    if (!data.payer.identificationType) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["payer", "identificationType"],
+        message: "Informe o tipo de documento.",
+      });
+    } else if (
+      data.payer.identificationType === "CPF" &&
+      !isValidCpf(data.payer.identificationNumber)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["payer", "identificationNumber"],
+        message: "CPF inválido.",
+      });
+    } else if (
+      data.payer.identificationType === "CNPJ" &&
+      !isValidCnpj(data.payer.identificationNumber)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["payer", "identificationNumber"],
+        message: "CNPJ inválido.",
+      });
+    }
+
+    const addressCheck = fullAddressSchema.safeParse(data.payer.address);
+    if (!addressCheck.success) {
+      for (const issue of addressCheck.error.issues) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["payer", "address", ...issue.path],
+          message: issue.message,
+        });
+      }
     }
   });
 
