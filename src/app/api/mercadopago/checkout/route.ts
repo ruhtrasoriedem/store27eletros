@@ -2,9 +2,17 @@ import crypto from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { decimalStringToCents } from "@/lib/catalog";
 import {
+  buildRetryableCheckoutError,
+  mapCardStatusDetailError,
+} from "@/lib/mercadopago/card-errors";
+import {
   ConfigurationError,
   getMercadoPagoServerConfig,
 } from "@/lib/mercadopago/config";
+import {
+  createOrFindMercadoPagoCustomer,
+  saveMercadoPagoCustomerCard,
+} from "@/lib/mercadopago/customers";
 import {
   createMercadoPagoOrder,
   MercadoPagoOrdersApiError,
@@ -33,13 +41,22 @@ import type { CheckoutResponsePayload, Product } from "@/types/store";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const UUID_V4_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export async function POST(request: NextRequest) {
   let rawBody: unknown;
   try {
     rawBody = await request.json();
   } catch {
     return NextResponse.json(
-      { error: "Corpo JSON inválido.", code: "INVALID_JSON" },
+      {
+        error: "Corpo JSON inválido.",
+        code: "INVALID_JSON",
+        message: "Corpo JSON inválido.",
+        field: null,
+        retryWithSameToken: false,
+      },
       { status: 400 }
     );
   }
@@ -51,6 +68,10 @@ export async function POST(request: NextRequest) {
         error:
           "Dados sensíveis de cartão não podem ser enviados ao servidor. Utilize a tokenização via MercadoPago.js V2.",
         code: "FORBIDDEN_RAW_CARD_DATA",
+        message:
+          "Dados sensíveis de cartão não podem ser enviados ao servidor.",
+        field: null,
+        retryWithSameToken: false,
       },
       { status: 400 }
     );
@@ -58,10 +79,14 @@ export async function POST(request: NextRequest) {
 
   const parsed = checkoutRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
+    const firstMsg = parsed.error.issues[0]?.message || "Dados do checkout inválidos.";
     return NextResponse.json(
       {
-        error: "Dados do checkout inválidos.",
+        error: firstMsg,
         code: "VALIDATION_ERROR",
+        message: firstMsg,
+        field: null,
+        retryWithSameToken: true,
         issues: parsed.error.issues.map((issue) => ({
           path: issue.path.join("."),
           message: issue.message,
@@ -73,14 +98,17 @@ export async function POST(request: NextRequest) {
 
   const checkoutInput = parsed.data;
   const headerIdempotency = request.headers.get("x-idempotency-key")?.trim();
-  const idempotencyKey =
-    checkoutInput.idempotencyKey ||
-    (headerIdempotency && /^[A-Za-z0-9_-]{16,64}$/.test(headerIdempotency)
-      ? headerIdempotency
-      : crypto.randomUUID());
+  const candidateKey = checkoutInput.idempotencyKey || headerIdempotency || "";
+  const idempotencyKey = UUID_V4_REGEX.test(candidateKey)
+    ? candidateKey
+    : crypto.randomUUID();
+
+  const deviceSessionId =
+    request.headers.get("x-meli-session-id")?.trim() ||
+    checkoutInput.deviceId?.trim() ||
+    undefined;
 
   try {
-    // Verify required server configuration upfront before creating DB records
     const mpConfig = getMercadoPagoServerConfig();
     const supabase = getSupabaseAdminClient();
 
@@ -101,6 +129,10 @@ export async function POST(request: NextRequest) {
           error:
             "Esta tentativa de pagamento já foi registrada. Aguarde a confirmação ou gere um novo pedido.",
           code: "DUPLICATE_IDEMPOTENCY_KEY",
+          message:
+            "Esta tentativa de pagamento já foi registrada. Aguarde a confirmação.",
+          field: null,
+          retryWithSameToken: false,
           orderNumber: existingOrderLookup.data.order_number,
         },
         { status: 409 }
@@ -131,9 +163,34 @@ export async function POST(request: NextRequest) {
     const orderNumber = generateOrderNumber();
     const externalReference = crypto.randomUUID();
     const { rawToken, tokenHash } = generateOrderAccessToken();
-    const docLast4 = checkoutInput.payer.identificationNumber.slice(-4);
 
-    // Persist local order first so external_reference is traceable before hitting Mercado Pago
+    const isCard = checkoutInput.paymentMethod === "credit_card";
+    const cardholderName = checkoutInput.card?.cardholderName?.trim() || null;
+    const cardholderDocType =
+      checkoutInput.card?.identificationType ??
+      checkoutInput.payer.identificationType ??
+      null;
+    const cardholderDocDigits =
+      checkoutInput.card?.identificationNumber ||
+      checkoutInput.payer.identificationNumber ||
+      "";
+    const cardholderDocLast4 = cardholderDocDigits
+      ? cardholderDocDigits.slice(-4)
+      : null;
+
+    const customerName =
+      `${checkoutInput.payer.firstName ?? ""} ${checkoutInput.payer.lastName ?? ""}`.trim() ||
+      cardholderName ||
+      checkoutInput.payer.email;
+    const customerDocType =
+      checkoutInput.payer.identificationType || cardholderDocType || "CPF";
+    const customerDocLast4 =
+      (checkoutInput.payer.identificationNumber
+        ? checkoutInput.payer.identificationNumber.slice(-4)
+        : cardholderDocLast4) || "0000";
+
+    const initialMpCustomerId = checkoutInput.payer.customerId?.trim() || null;
+
     const { data: createdOrder, error: createOrderError } = await supabase
       .from("orders")
       .insert({
@@ -145,12 +202,16 @@ export async function POST(request: NextRequest) {
         shipping_cents: totals.shippingCents,
         total_cents: totals.totalCents,
         currency: "BRL",
-        customer_name: `${checkoutInput.payer.firstName} ${checkoutInput.payer.lastName}`.trim(),
+        customer_name: customerName,
         customer_email: checkoutInput.payer.email,
-        customer_doc_type: checkoutInput.payer.identificationType,
-        customer_doc_last4: docLast4,
+        customer_doc_type: customerDocType,
+        customer_doc_last4: customerDocLast4,
         customer_phone: checkoutInput.payer.phone ?? null,
-        shipping_address: checkoutInput.payer.address,
+        shipping_address: checkoutInput.payer.address ?? {},
+        cardholder_name: isCard ? cardholderName : null,
+        cardholder_doc_type: isCard ? cardholderDocType : null,
+        cardholder_doc_last4: isCard ? cardholderDocLast4 : null,
+        mp_customer_id: initialMpCustomerId,
         access_token_hash: tokenHash,
         idempotency_key: idempotencyKey,
       })
@@ -189,7 +250,9 @@ export async function POST(request: NextRequest) {
 
     let mpResult: Awaited<ReturnType<typeof createMercadoPagoOrder>>;
     try {
-      mpResult = await createMercadoPagoOrder(mpPayload, idempotencyKey);
+      mpResult = await createMercadoPagoOrder(mpPayload, idempotencyKey, {
+        deviceSessionId,
+      });
     } catch (mpError) {
       await supabase
         .from("orders")
@@ -203,28 +266,14 @@ export async function POST(request: NextRequest) {
     }
 
     const { order: mpOrder, environment } = mpResult;
-    const mappedStatus = mapMercadoPagoOrderStatus(
-      mpOrder.status,
-      mpOrder.status_detail
-    );
     const primaryPayment = mpOrder.transactions?.payments?.[0];
     const pm = primaryPayment?.payment_method;
-
-    const { error: updateOrderError } = await supabase
-      .from("orders")
-      .update({
-        mp_order_id: mpOrder.id,
-        status: mappedStatus,
-        mp_status: mpOrder.status,
-        mp_status_detail: mpOrder.status_detail ?? null,
-      })
-      .eq("id", createdOrder.id);
-
-    if (updateOrderError) {
-      throw new Error(
-        `Pedido criado no Mercado Pago (${mpOrder.id}), mas falhou ao atualizar banco: ${updateOrderError.message}`
-      );
-    }
+    const effectiveStatusDetail =
+      primaryPayment?.status_detail ?? mpOrder.status_detail ?? null;
+    const mappedStatus = mapMercadoPagoOrderStatus(
+      mpOrder.status,
+      effectiveStatusDetail
+    );
 
     const resolvedPaymentType =
       checkoutInput.paymentMethod === "pix"
@@ -248,6 +297,72 @@ export async function POST(request: NextRequest) {
     const paidAmountCents = decimalStringToCents(primaryPayment?.paid_amount);
     const isPaidNow = mappedStatus === "paid";
 
+    // Save card ONLY after approved status and ONLY when saveCard === true (and not already saved)
+    let persistedCustomerId = initialMpCustomerId;
+    let savedCardId: string | null = null;
+    if (
+      isCard &&
+      isPaidNow &&
+      checkoutInput.card?.saveCard === true &&
+      !checkoutInput.card.cardId
+    ) {
+      try {
+        const customerId =
+          persistedCustomerId ||
+          (await createOrFindMercadoPagoCustomer({
+            email: checkoutInput.payer.email,
+            firstName: checkoutInput.payer.firstName || undefined,
+            lastName: checkoutInput.payer.lastName || undefined,
+          }));
+        persistedCustomerId = customerId;
+
+        const tokenForSave = checkoutInput.card.saveToken || checkoutInput.card.token;
+        const savedMpCard = await saveMercadoPagoCustomerCard(
+          customerId,
+          tokenForSave
+        );
+        savedCardId = String(savedMpCard.id);
+
+        await supabase.from("saved_cards").upsert(
+          {
+            customer_email: checkoutInput.payer.email,
+            mp_customer_id: customerId,
+            mp_card_id: savedCardId,
+            cardholder_name:
+              cardholderName || savedMpCard.cardholder?.name || null,
+            payment_method_id:
+              savedMpCard.payment_method?.id || resolvedPaymentMethodId,
+            last_four_digits: savedMpCard.last_four_digits,
+            expiration_month: savedMpCard.expiration_month,
+            expiration_year: savedMpCard.expiration_year,
+            issuer_id: savedMpCard.issuer?.id
+              ? String(savedMpCard.issuer.id)
+              : null,
+          },
+          { onConflict: "mp_card_id" }
+        );
+      } catch {
+        // Never fail an already approved payment if card saving fails
+      }
+    }
+
+    const { error: updateOrderError } = await supabase
+      .from("orders")
+      .update({
+        mp_order_id: mpOrder.id,
+        mp_customer_id: persistedCustomerId,
+        status: mappedStatus,
+        mp_status: mpOrder.status,
+        mp_status_detail: effectiveStatusDetail,
+      })
+      .eq("id", createdOrder.id);
+
+    if (updateOrderError) {
+      throw new Error(
+        `Pedido criado no Mercado Pago (${mpOrder.id}), mas falhou ao atualizar banco: ${updateOrderError.message}`
+      );
+    }
+
     const { error: paymentInsertError } = await supabase.from("payments").insert({
       order_id: createdOrder.id,
       mp_order_id: mpOrder.id,
@@ -259,7 +374,7 @@ export async function POST(request: NextRequest) {
       paid_amount_cents: paidAmountCents,
       installments: resolvedInstallments,
       status: primaryPayment?.status ?? mpOrder.status,
-      status_detail: primaryPayment?.status_detail ?? mpOrder.status_detail ?? null,
+      status_detail: effectiveStatusDetail,
       pix_qr_code: pm?.qr_code ?? null,
       pix_qr_code_base64: pm?.qr_code_base64 ?? null,
       ticket_url: pm?.ticket_url ?? null,
@@ -278,7 +393,32 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const responseBody: CheckoutResponsePayload = {
+    // Structured error response for rejected card transactions
+    if (
+      isCard &&
+      (mappedStatus === "failed" || primaryPayment?.status === "failed")
+    ) {
+      const mappedError = mapCardStatusDetailError(effectiveStatusDetail);
+      return NextResponse.json(
+        {
+          error: mappedError.message,
+          ...mappedError,
+          orderId: createdOrder.id,
+          orderNumber: createdOrder.order_number,
+          mpOrderId: mpOrder.id,
+          accessToken: rawToken,
+          status: mappedStatus,
+          mpStatus: mpOrder.status,
+          mpStatusDetail: effectiveStatusDetail,
+        },
+        { status: 422, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    const responseBody: CheckoutResponsePayload & {
+      mpCustomerId?: string | null;
+      savedCardId?: string | null;
+    } = {
       orderId: createdOrder.id,
       orderNumber: createdOrder.order_number,
       mpOrderId: mpOrder.id,
@@ -286,17 +426,19 @@ export async function POST(request: NextRequest) {
       environment,
       status: mappedStatus,
       mpStatus: mpOrder.status,
-      mpStatusDetail: mpOrder.status_detail ?? null,
+      mpStatusDetail: effectiveStatusDetail,
       subtotalCents: totals.subtotalCents,
       shippingCents: totals.shippingCents,
       totalCents: totals.totalCents,
+      ...(persistedCustomerId ? { mpCustomerId: persistedCustomerId } : {}),
+      ...(savedCardId ? { savedCardId } : {}),
       payment: {
         mpPaymentId: primaryPayment?.id ?? null,
         method: checkoutInput.paymentMethod,
         paymentMethodId: resolvedPaymentMethodId,
         installments: resolvedInstallments,
         status: primaryPayment?.status ?? mpOrder.status,
-        statusDetail: primaryPayment?.status_detail ?? mpOrder.status_detail ?? null,
+        statusDetail: effectiveStatusDetail,
         ...(checkoutInput.paymentMethod === "pix"
           ? {
               pix: {
@@ -328,25 +470,47 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof ConfigurationError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        {
+          error: error.message,
+          ...buildRetryableCheckoutError(error.code, error.message),
+        },
         { status: error.statusCode }
       );
     }
 
     if (error instanceof PricingValidationError) {
       return NextResponse.json(
-        { error: error.message, code: error.code },
+        {
+          error: error.message,
+          code: error.code,
+          message: error.message,
+          field: null,
+          retryWithSameToken: false,
+        },
         { status: error.statusCode }
       );
     }
 
     if (error instanceof MercadoPagoOrdersApiError) {
+      const isTransient = error.statusCode >= 500 || error.statusCode === 429;
       const clientStatus =
         error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 502;
+      const detailCode = error.mpErrors[0]?.code;
+      const structured =
+        !isTransient && detailCode && detailCode.includes("cc_rejected")
+          ? mapCardStatusDetailError(detailCode)
+          : {
+              code: detailCode || "MERCADO_PAGO_ORDERS_ERROR",
+              message: error.message,
+              field: null,
+              retryWithSameToken: isTransient,
+              offerPix: false,
+            };
+
       return NextResponse.json(
         {
-          error: error.message,
-          code: "MERCADO_PAGO_ORDERS_ERROR",
+          error: structured.message,
+          ...structured,
           details: error.mpErrors.map((e) => ({
             code: e.code,
             message: e.message,
@@ -356,10 +520,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const safeMessage = sanitizeErrorMessage(error);
     return NextResponse.json(
       {
-        error: sanitizeErrorMessage(error),
-        code: "CHECKOUT_INTERNAL_ERROR",
+        error: safeMessage,
+        ...buildRetryableCheckoutError("CHECKOUT_INTERNAL_ERROR", safeMessage),
       },
       { status: 500 }
     );
