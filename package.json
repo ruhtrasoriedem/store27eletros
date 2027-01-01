@@ -11,6 +11,7 @@
     "test": "node --import ./tests/loader.mjs --test tests/*.test.ts"
   },
   "dependencies": {
+    "@mercadopago/sdk-react": "^1.2.0",
     "@supabase/supabase-js": "^2.121.0",
     "lucide-react": "^1.97.0",
     "next": "16.5.3",
