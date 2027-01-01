@@ -683,7 +683,9 @@ export function CardPaymentForm({
 
   return (
     <div
-      className="space-y-4"
+      className={showPayAndRepeat
+        ? "space-y-4 pb-[calc(8.5rem+env(safe-area-inset-bottom))] sm:pb-0"
+        : "space-y-4 pb-[calc(5rem+env(safe-area-inset-bottom))] sm:pb-0"}
       data-mp-credit-card={brickCustomization.paymentMethods.creditCard}
       data-mp-max-installments={brickCustomization.paymentMethods.maxInstallments}
     >
@@ -1030,8 +1032,8 @@ export function CardPaymentForm({
         </div>
       )}
 
-      {/* Sticky footer pay CTA (disabled ONLY during submit) */}
-      <div className="sticky bottom-0 z-20 -mx-2 border-t border-hairline bg-card/95 px-2 pb-2 pt-3 backdrop-blur-sm">
+      {/* Mobile payment bar with room for the device safe area (disabled ONLY during submit) */}
+      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-hairline bg-card/95 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 backdrop-blur-sm sm:sticky sm:inset-x-auto sm:-mx-2 sm:px-2 sm:pb-2">
         <div className={showPayAndRepeat ? "grid grid-cols-1 gap-2 sm:grid-cols-2" : ""}>
           <button
             id="card-pay-button"
