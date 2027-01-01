@@ -71,7 +71,7 @@ export async function listStorefrontProducts(): Promise<{
   }
 
   const { data, error } = await client
-    .from("products")
+    .from("products_store27")
     .select(
       "id, slug, sku, name, short_description, description, category, price_cents, compare_at_price_cents, currency, stock_quantity, image_url, specs, featured, active"
     )

@@ -71,7 +71,7 @@ export async function POST(
     if (isSupabaseConfigured()) {
       const supabase = getSupabaseAdminClient();
       const { data, error } = await supabase
-        .from("saved_cards")
+        .from("saved_cards_store27")
         .upsert(recordPayload, { onConflict: "mp_card_id" })
         .select(
           "id, customer_email, mp_customer_id, mp_card_id, cardholder_name, payment_method_id, last_four_digits, expiration_month, expiration_year, issuer_id, created_at"

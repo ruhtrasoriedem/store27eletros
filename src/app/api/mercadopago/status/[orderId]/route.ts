@@ -61,7 +61,7 @@ export async function GET(
     const supabase = getSupabaseAdminClient();
 
     const { data: orderRow, error: orderError } = await supabase
-      .from("orders")
+      .from("orders_store27")
       .select(
         "id, order_number, mp_order_id, environment, status, mp_status, mp_status_detail, subtotal_cents, shipping_cents, total_cents, customer_name, customer_email, access_token_hash, created_at, updated_at"
       )
@@ -107,21 +107,21 @@ export async function GET(
 
     const [freshOrderQuery, itemsQuery, paymentQuery] = await Promise.all([
       supabase
-        .from("orders")
+        .from("orders_store27")
         .select(
           "id, order_number, mp_order_id, environment, status, mp_status, mp_status_detail, subtotal_cents, shipping_cents, total_cents, customer_name, customer_email, created_at, updated_at"
         )
         .eq("id", orderId)
         .single(),
       supabase
-        .from("order_items")
+        .from("order_items_store27")
         .select(
           "product_id, product_sku, product_name, unit_price_cents, quantity, line_total_cents"
         )
         .eq("order_id", orderId)
         .order("created_at", { ascending: true }),
       supabase
-        .from("payments")
+        .from("payments_store27")
         .select(
           "mp_payment_id, payment_method_type, payment_method_id, installments, status, status_detail, pix_qr_code, pix_qr_code_base64, ticket_url, boleto_barcode, boleto_digitable_line, boleto_financial_institution, expires_at, paid_at"
         )

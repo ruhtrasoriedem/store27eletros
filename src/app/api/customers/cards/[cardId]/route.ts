@@ -30,7 +30,7 @@ export async function DELETE(
     if (!mpCustomerId && isSupabaseConfigured()) {
       const supabase = getSupabaseAdminClient();
       const { data } = await supabase
-        .from("saved_cards")
+        .from("saved_cards_store27")
         .select("mp_customer_id")
         .eq("mp_card_id", cardId)
         .maybeSingle();
@@ -62,7 +62,7 @@ export async function DELETE(
     if (isSupabaseConfigured()) {
       const supabase = getSupabaseAdminClient();
       const { error: deleteError } = await supabase
-        .from("saved_cards")
+        .from("saved_cards_store27")
         .delete()
         .eq("mp_card_id", cardId);
 

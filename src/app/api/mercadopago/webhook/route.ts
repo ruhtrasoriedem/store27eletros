@@ -118,7 +118,7 @@ export async function POST(request: NextRequest) {
       try {
         const supabase = getSupabaseAdminClient();
         const rejectedKey = `rejected:${rawBodyHash.slice(0, 24)}:${Date.now()}`;
-        await supabase.from("webhook_events").insert({
+        await supabase.from("webhook_events_store27").insert({
           event_key: rejectedKey,
           notification_id: parsedBody?.id ? String(parsedBody.id) : null,
           request_id: xRequestId,
@@ -162,7 +162,7 @@ export async function POST(request: NextRequest) {
 
   // Atomic idempotency insert — prevents duplicate processing under concurrent retries
   const { data: eventRow, error: insertEventError } = await supabase
-    .from("webhook_events")
+    .from("webhook_events_store27")
     .insert({
       event_key: eventKey,
       notification_id: parsedBody?.id ? String(parsedBody.id) : null,
@@ -206,7 +206,7 @@ export async function POST(request: NextRequest) {
       String(parsedBody.application_id).trim() !== expectedAppId
     ) {
       await supabase
-        .from("webhook_events")
+        .from("webhook_events_store27")
         .update({
           processing_status: "ignored",
           error_message: "application_id divergente da aplicação configurada.",
@@ -225,7 +225,7 @@ export async function POST(request: NextRequest) {
 
     if (!isOrderEvent || !mpOrderId) {
       await supabase
-        .from("webhook_events")
+        .from("webhook_events_store27")
         .update({
           processing_status: "ignored",
           error_message: !mpOrderId
@@ -243,7 +243,7 @@ export async function POST(request: NextRequest) {
     const syncResult = await syncLocalOrderFromMercadoPago(authoritativeMpOrder);
 
     await supabase
-      .from("webhook_events")
+      .from("webhook_events_store27")
       .update({
         processing_status: syncResult ? "processed" : "ignored",
         error_message: syncResult
@@ -266,7 +266,7 @@ export async function POST(request: NextRequest) {
     const safeMessage = sanitizeErrorMessage(error);
 
     await supabase
-      .from("webhook_events")
+      .from("webhook_events_store27")
       .update({
         processing_status: "failed",
         error_message: safeMessage,

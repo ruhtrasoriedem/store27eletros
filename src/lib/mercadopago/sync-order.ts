@@ -37,7 +37,7 @@ export async function syncLocalOrderFromMercadoPago(
     | null = null;
 
   const byMpId = await supabase
-    .from("orders")
+    .from("orders_store27")
     .select("id, order_number, total_cents, mp_order_id, external_reference")
     .eq("mp_order_id", mpOrder.id)
     .maybeSingle();
@@ -49,7 +49,7 @@ export async function syncLocalOrderFromMercadoPago(
 
   if (!orderRow && mpOrder.external_reference) {
     const byRef = await supabase
-      .from("orders")
+      .from("orders_store27")
       .select("id, order_number, total_cents, mp_order_id, external_reference")
       .eq("external_reference", mpOrder.external_reference)
       .maybeSingle();
@@ -87,7 +87,7 @@ export async function syncLocalOrderFromMercadoPago(
       : mappedStatus;
 
   const { error: updateOrderError } = await supabase
-    .from("orders")
+    .from("orders_store27")
     .update({
       mp_order_id: mpOrder.id,
       status: verifiedStatus,
@@ -121,7 +121,7 @@ export async function syncLocalOrderFromMercadoPago(
     const sanitizedMeta = sanitizeMercadoPagoOrderForStorage(mpOrder);
 
     const { error: upsertPaymentError } = await supabase
-      .from("payments")
+      .from("payments_store27")
       .upsert(
         {
           order_id: orderRow.id,

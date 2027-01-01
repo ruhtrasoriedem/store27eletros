@@ -114,7 +114,7 @@ export async function POST(request: NextRequest) {
 
     // Prevent duplicate checkout submissions using idempotency key
     const existingOrderLookup = await supabase
-      .from("orders")
+      .from("orders_store27")
       .select("id, order_number, mp_order_id, status")
       .eq("idempotency_key", idempotencyKey)
       .maybeSingle();
@@ -145,7 +145,7 @@ export async function POST(request: NextRequest) {
     );
 
     const { data: dbProducts, error: productsError } = await supabase
-      .from("products")
+      .from("products_store27")
       .select(
         "id, slug, sku, name, short_description, description, category, price_cents, compare_at_price_cents, currency, stock_quantity, image_url, specs, featured, active"
       )
@@ -192,7 +192,7 @@ export async function POST(request: NextRequest) {
     const initialMpCustomerId = checkoutInput.payer.customerId?.trim() || null;
 
     const { data: createdOrder, error: createOrderError } = await supabase
-      .from("orders")
+      .from("orders_store27")
       .insert({
         order_number: orderNumber,
         external_reference: externalReference,
@@ -224,7 +224,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { error: itemsInsertError } = await supabase.from("order_items").insert(
+    const { error: itemsInsertError } = await supabase.from("order_items_store27").insert(
       totals.lines.map((line) => ({
         order_id: createdOrder.id,
         product_id: line.productId,
@@ -237,7 +237,7 @@ export async function POST(request: NextRequest) {
     );
 
     if (itemsInsertError) {
-      await supabase.from("orders").delete().eq("id", createdOrder.id);
+      await supabase.from("orders_store27").delete().eq("id", createdOrder.id);
       throw new Error(`Falha ao salvar itens do pedido: ${itemsInsertError.message}`);
     }
 
@@ -255,7 +255,7 @@ export async function POST(request: NextRequest) {
       });
     } catch (mpError) {
       await supabase
-        .from("orders")
+        .from("orders_store27")
         .update({
           status: "failed",
           mp_status: "failed",
@@ -323,7 +323,7 @@ export async function POST(request: NextRequest) {
         );
         savedCardId = String(savedMpCard.id);
 
-        await supabase.from("saved_cards").upsert(
+        await supabase.from("saved_cards_store27").upsert(
           {
             customer_email: checkoutInput.payer.email,
             mp_customer_id: customerId,
@@ -347,7 +347,7 @@ export async function POST(request: NextRequest) {
     }
 
     const { error: updateOrderError } = await supabase
-      .from("orders")
+      .from("orders_store27")
       .update({
         mp_order_id: mpOrder.id,
         mp_customer_id: persistedCustomerId,
@@ -363,7 +363,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { error: paymentInsertError } = await supabase.from("payments").insert({
+    const { error: paymentInsertError } = await supabase.from("payments_store27").insert({
       order_id: createdOrder.id,
       mp_order_id: mpOrder.id,
       mp_payment_id: primaryPayment?.id ?? null,
