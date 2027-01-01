@@ -53,6 +53,7 @@ export function mapCardStatusDetailError(
       };
     case "cc_rejected_bad_filled_other":
     case "bad_filled_other":
+    case "bad_filled_card_data":
       return {
         code: "cc_rejected_bad_filled_other",
         message: "Confira número, validade e CVV",
@@ -62,6 +63,8 @@ export function mapCardStatusDetailError(
       };
     case "cc_rejected_call_for_authorize":
     case "call_for_authorize":
+    case "required_call_for_authorize":
+    case "rejected_by_issuer":
       return {
         code: "cc_rejected_call_for_authorize",
         message: "Titular precisa liberar no app do banco",
@@ -71,6 +74,8 @@ export function mapCardStatusDetailError(
       };
     case "cc_rejected_insufficient_amount":
     case "insufficient_amount":
+    case "card_insufficient_amount":
+    case "amount_limit_exceeded":
       return {
         code: "cc_rejected_insufficient_amount",
         message: "Limite insuficiente",

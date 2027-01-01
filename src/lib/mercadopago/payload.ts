@@ -28,6 +28,11 @@ export interface MercadoPagoOrderCreateRequest {
     };
   };
   config?: {
+    online?: {
+      transaction_security?: {
+        validation: "never";
+      };
+    };
     location?: {
       state_id: string;
     };
@@ -56,7 +61,6 @@ export interface MercadoPagoOrderCreateRequest {
             type: "credit_card";
             token: string;
             installments: number;
-            three_d_secure_mode: "not_supported";
           };
     }>;
   };
@@ -117,15 +121,20 @@ export function buildMercadoPagoOrderPayload(params: {
       external_reference: externalReference,
       description: `Store27 Eletros - Pedido ${orderNumber}`,
       payer,
-      ...(validState
-        ? {
-            config: {
+      config: {
+        online: {
+          transaction_security: {
+            validation: "never",
+          },
+        },
+        ...(validState
+          ? {
               location: {
                 state_id: `BR-${validState}`,
               },
-            },
-          }
-        : {}),
+            }
+          : {}),
+      },
       items,
       transactions: {
         payments: [
@@ -136,7 +145,6 @@ export function buildMercadoPagoOrderPayload(params: {
               type: "credit_card",
               token: request.card.token,
               installments: request.card.installments,
-              three_d_secure_mode: "not_supported",
             },
           },
         ],

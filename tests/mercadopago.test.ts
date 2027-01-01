@@ -306,13 +306,18 @@ describe("Min-friction credit card checkout & status_detail error mapping", () =
       email: "comprador@exemplo.com",
       customer_id: "2000000001-cust",
     });
-    assert.equal(mpPayload.config, undefined);
+    assert.deepEqual(mpPayload.config, {
+      online: {
+        transaction_security: {
+          validation: "never",
+        },
+      },
+    });
     assert.deepEqual(mpPayload.transactions.payments[0].payment_method, {
       id: "master",
       type: "credit_card",
       token: "tok_abcdef0123456789abcdef0123456789",
       installments: 6,
-      three_d_secure_mode: "not_supported",
     });
   });
 
