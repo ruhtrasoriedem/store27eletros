@@ -57,6 +57,13 @@ body {
   box-shadow: 0 0 0 3px rgba(23, 68, 232, 0.12);
 }
 
+.mp-secure-field > div {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+
 .mp-secure-field iframe {
   width: 100% !important;
   height: 100% !important;

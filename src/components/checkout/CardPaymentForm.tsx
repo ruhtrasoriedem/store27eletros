@@ -409,6 +409,76 @@ export function CardPaymentForm({
     [amountCents, amountDecimal, invalidatePendingToken, maxInstallments]
   );
 
+  // Keep latest handleBinChange in a ref so @mercadopago/sdk-react Secure Fields
+  // receive 100% referentially-stable callbacks and NEVER unmount/clear on re-render.
+  const handleBinChangeRef = useRef(handleBinChange);
+  useEffect(() => {
+    handleBinChangeRef.current = handleBinChange;
+  }, [handleBinChange]);
+
+  const handleCardNumberReady = useCallback(() => {
+    const mpWin = window as MercadoPagoFieldWindow;
+    mpWin.cardNumberInstance?.focus?.();
+  }, []);
+
+  const handleCardNumberBinChange = useCallback((arg: { bin?: string }) => {
+    void handleBinChangeRef.current(arg);
+  }, []);
+
+  const handleSecureFieldChange = useCallback(() => {
+    pendingTokenRef.current = null;
+  }, []);
+
+  const handleCardNumberValidityChange = useCallback(
+    (arg: { errorMessages: unknown[] }) => {
+      const valid = arg.errorMessages.length === 0;
+      const wasValid = cardNumberValidRef.current;
+      cardNumberValidRef.current = valid;
+      if (valid && !wasValid) {
+        const mpWin = window as MercadoPagoFieldWindow;
+        mpWin.expirationDateInstance?.focus?.();
+      }
+    },
+    []
+  );
+
+  const handleExpirationValidityChange = useCallback(
+    (arg: { errorMessages: unknown[] }) => {
+      const valid = arg.errorMessages.length === 0;
+      const wasValid = expirationValidRef.current;
+      expirationValidRef.current = valid;
+      if (valid && !wasValid) {
+        const mpWin = window as MercadoPagoFieldWindow;
+        mpWin.securityCodeInstance?.focus?.();
+      }
+    },
+    []
+  );
+
+  const handleSecurityCodeValidityChange = useCallback(
+    (arg: { errorMessages: unknown[] }) => {
+      const valid = arg.errorMessages.length === 0;
+      const wasValid = securityCodeValidRef.current;
+      securityCodeValidRef.current = valid;
+      if (valid && !wasValid) {
+        cardholderInputRef.current?.focus();
+      }
+    },
+    []
+  );
+
+  const handleSavedSecurityCodeReady = useCallback(() => {
+    const mpWin = window as MercadoPagoFieldWindow;
+    mpWin.securityCodeInstance?.focus?.();
+  }, []);
+
+  const handleSavedSecurityCodeValidityChange = useCallback(
+    (arg: { errorMessages: unknown[] }) => {
+      securityCodeValidRef.current = arg.errorMessages.length === 0;
+    },
+    []
+  );
+
   const executePayment = async (mode: "pay" | "pay_and_repeat") => {
     setErrorState(null);
     setRepeatBanner(null);
@@ -763,14 +833,9 @@ export function CardPaymentForm({
                 }
                 length={selectedSavedCard.securityCodeLength}
                 style={FIELD_STYLE}
-                onReady={() => {
-                  const mpWin = window as MercadoPagoFieldWindow;
-                  mpWin.securityCodeInstance?.focus?.();
-                }}
-                onChange={() => invalidatePendingToken()}
-                onValidityChange={(arg) => {
-                  securityCodeValidRef.current = arg.errorMessages.length === 0;
-                }}
+                onReady={handleSavedSecurityCodeReady}
+                onChange={handleSecureFieldChange}
+                onValidityChange={handleSavedSecurityCodeValidityChange}
               />
             </div>
           </div>
@@ -820,23 +885,10 @@ export function CardPaymentForm({
                 placeholder="0000 0000 0000 0000"
                 enableLuhnValidation={true}
                 style={FIELD_STYLE}
-                onReady={() => {
-                  const mpWin = window as MercadoPagoFieldWindow;
-                  mpWin.cardNumberInstance?.focus?.();
-                }}
-                onBinChange={(arg) => {
-                  void handleBinChange(arg);
-                }}
-                onChange={() => invalidatePendingToken()}
-                onValidityChange={(arg) => {
-                  const valid = arg.errorMessages.length === 0;
-                  const wasValid = cardNumberValidRef.current;
-                  cardNumberValidRef.current = valid;
-                  if (valid && !wasValid) {
-                    const mpWin = window as MercadoPagoFieldWindow;
-                    mpWin.expirationDateInstance?.focus?.();
-                  }
-                }}
+                onReady={handleCardNumberReady}
+                onBinChange={handleCardNumberBinChange}
+                onChange={handleSecureFieldChange}
+                onValidityChange={handleCardNumberValidityChange}
               />
             </div>
           </div>
@@ -856,16 +908,8 @@ export function CardPaymentForm({
                   mode="short"
                   placeholder="MM/AA"
                   style={FIELD_STYLE}
-                  onChange={() => invalidatePendingToken()}
-                  onValidityChange={(arg) => {
-                    const valid = arg.errorMessages.length === 0;
-                    const wasValid = expirationValidRef.current;
-                    expirationValidRef.current = valid;
-                    if (valid && !wasValid) {
-                      const mpWin = window as MercadoPagoFieldWindow;
-                      mpWin.securityCodeInstance?.focus?.();
-                    }
-                  }}
+                  onChange={handleSecureFieldChange}
+                  onValidityChange={handleExpirationValidityChange}
                 />
               </div>
             </div>
@@ -883,15 +927,8 @@ export function CardPaymentForm({
                   key={`new-cvv-${cvvResetKey}`}
                   placeholder="CVV"
                   style={FIELD_STYLE}
-                  onChange={() => invalidatePendingToken()}
-                  onValidityChange={(arg) => {
-                    const valid = arg.errorMessages.length === 0;
-                    const wasValid = securityCodeValidRef.current;
-                    securityCodeValidRef.current = valid;
-                    if (valid && !wasValid) {
-                      cardholderInputRef.current?.focus();
-                    }
-                  }}
+                  onChange={handleSecureFieldChange}
+                  onValidityChange={handleSecurityCodeValidityChange}
                 />
               </div>
             </div>
