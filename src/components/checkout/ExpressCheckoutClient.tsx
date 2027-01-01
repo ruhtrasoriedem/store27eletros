@@ -182,7 +182,7 @@ export function ExpressCheckoutClient({
           </div>
 
           {/* Reaproveita integralmente Fases 5 e 6 (E-mail, Cartões Salvos, Formulário, Erros e Pagar e repetir) */}
-          <CardCheckoutPanel
+          <CardCheckoutPanel allowSavedCards={environment === "test"}
             publicKey={publicKey}
             amountCents={totalCents}
             items={checkoutItems}

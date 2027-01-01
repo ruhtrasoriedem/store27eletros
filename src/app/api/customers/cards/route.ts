@@ -25,6 +25,9 @@ export interface SanitizedSavedCard {
 }
 
 export async function GET(request: NextRequest) {
+  if (process.env.VERCEL_ENV === "production" || (!process.env.VERCEL_ENV && process.env.NODE_ENV === "production")) {
+    return NextResponse.json({ error: "Cartões salvos indisponíveis." }, { status: 403 });
+  }
   const emailParam = request.nextUrl.searchParams.get("email") ?? "";
   const parsedEmail = emailQuerySchema.safeParse(emailParam);
 

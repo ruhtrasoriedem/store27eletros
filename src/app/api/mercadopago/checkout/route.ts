@@ -97,6 +97,11 @@ export async function POST(request: NextRequest) {
   }
 
   const checkoutInput = parsed.data;
+  const singlePurchaseOnly = process.env.VERCEL_ENV === "production" ||
+    (!process.env.VERCEL_ENV && process.env.NODE_ENV === "production");
+  if (singlePurchaseOnly && (checkoutInput.payer.customerId || checkoutInput.card?.cardId || checkoutInput.card?.saveCard)) {
+    return NextResponse.json({ error: "Utilize um cartão avulso.", code: "SAVED_CARDS_DISABLED" }, { status: 403 });
+  }
   const headerIdempotency = request.headers.get("x-idempotency-key")?.trim();
   const candidateKey = checkoutInput.idempotencyKey || headerIdempotency || "";
   const idempotencyKey = UUID_V4_REGEX.test(candidateKey)

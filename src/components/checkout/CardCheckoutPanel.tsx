@@ -21,6 +21,7 @@ export interface CardCheckoutPanelProps {
     mode: "pay" | "pay_and_repeat"
   ) => void;
   onSwitchToPix?: () => void;
+  allowSavedCards?: boolean;
   showPayAndRepeat?: boolean;
   hideEmailField?: boolean;
 }

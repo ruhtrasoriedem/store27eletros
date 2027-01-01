@@ -15,6 +15,9 @@ export async function DELETE(
   request: NextRequest,
   context: { params: Promise<{ cardId: string }> }
 ) {
+  if (process.env.VERCEL_ENV === "production" || (!process.env.VERCEL_ENV && process.env.NODE_ENV === "production")) {
+    return NextResponse.json({ error: "Cartões salvos indisponíveis." }, { status: 403 });
+  }
   const { cardId } = await context.params;
   if (!cardId || !/^[A-Za-z0-9_-]{4,80}$/.test(cardId)) {
     return NextResponse.json(

@@ -25,6 +25,9 @@ const createCustomerSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
+  if (process.env.VERCEL_ENV === "production" || (!process.env.VERCEL_ENV && process.env.NODE_ENV === "production")) {
+    return NextResponse.json({ error: "Cartões salvos indisponíveis." }, { status: 403 });
+  }
   let rawBody: unknown;
   try {
     rawBody = await request.json();

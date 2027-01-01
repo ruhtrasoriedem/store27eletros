@@ -392,7 +392,7 @@ export function CheckoutClient({
                 {/* Credit Card: zero extra buyer/address steps */}
                 {paymentMethod === "credit_card" && (
                   <div className="mt-5">
-                    <CardCheckoutPanel
+                    <CardCheckoutPanel allowSavedCards={environment === "test"}
                       publicKey={publicKey}
                       amountCents={totalCents}
                       items={cartItemPayload}

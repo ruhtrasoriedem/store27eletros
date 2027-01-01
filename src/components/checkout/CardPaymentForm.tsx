@@ -84,6 +84,7 @@ export interface CardPaymentFormProps {
     mode: "pay" | "pay_and_repeat"
   ) => void;
   onSwitchToPix?: () => void;
+  allowSavedCards?: boolean;
   showPayAndRepeat?: boolean;
   hideEmailField?: boolean;
 }
@@ -203,9 +204,11 @@ export function CardPaymentForm({
   savedCardsSlot,
   onSuccess,
   onSwitchToPix,
-  showPayAndRepeat = false,
+  allowSavedCards = false,
+  showPayAndRepeat: repeatRequested = false,
   hideEmailField = false,
 }: CardPaymentFormProps) {
+  const showPayAndRepeat = allowSavedCards && repeatRequested;
   const maxInstallments = resolveMaxInstallments(maxInstallmentsProp);
   const brickCustomization = useMemo(
     () => getCardPaymentCustomization(maxInstallments),
@@ -580,7 +583,7 @@ export function CardPaymentForm({
           installments: selectedInstallments,
           ...(cached.last4 ? { last4: cached.last4 } : {}),
           ...(cached.cardId ? { cardId: cached.cardId } : {}),
-          saveCard: !cached.cardId && saveCard,
+          saveCard: allowSavedCards && !cached.cardId && saveCard,
           ...(cardholderName.trim()
             ? { cardholderName: cardholderName.trim() }
             : {}),
@@ -710,7 +713,7 @@ export function CardPaymentForm({
         </div>
       )}
 
-      {savedCardsSlot}
+      {allowSavedCards && savedCardsSlot}
 
       {!publicKey ? (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
@@ -983,7 +986,7 @@ export function CardPaymentForm({
             </select>
           </div>
 
-          {/* Salvar cartão marcado por padrão */}
+          {allowSavedCards && (
           <label className="flex cursor-pointer items-center gap-2.5 pt-1 text-xs text-ink-secondary">
             <input
               id="save-card-checkbox"
@@ -994,6 +997,7 @@ export function CardPaymentForm({
             />
             <span>Salvar cartão para próximas compras</span>
           </label>
+          )}
         </div>
       )}
 

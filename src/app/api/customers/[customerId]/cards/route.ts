@@ -21,6 +21,9 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ customerId: string }> }
 ) {
+  if (process.env.VERCEL_ENV === "production" || (!process.env.VERCEL_ENV && process.env.NODE_ENV === "production")) {
+    return NextResponse.json({ error: "Cartões salvos indisponíveis." }, { status: 403 });
+  }
   const { customerId } = await context.params;
   if (!customerId || !/^[A-Za-z0-9_-]{4,80}$/.test(customerId)) {
     return NextResponse.json(
